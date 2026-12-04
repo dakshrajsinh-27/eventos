@@ -63,8 +63,9 @@ function getSmtpConfig() {
   const pass = process.env.SMTP_PASS?.trim();
   const host = process.env.SMTP_HOST?.trim() || "smtp.gmail.com";
   const port = Number(process.env.SMTP_PORT || 465);
-  const from = process.env.EMAIL_FROM?.trim() || (user ? `Innovate Hub <${user}>` : "Innovate Hub <noreply@innovatehub.edu>");
-  return { configured: Boolean(user && pass), user, pass, host, port, from };
+  const replyTo = process.env.EMAIL_REPLY_TO?.trim() || user;
+  const from = process.env.EMAIL_FROM?.trim() || (user ? `TechManjari <${user}>` : "TechManjari <noreply@innovatehub.edu>");
+  return { configured: Boolean(user && pass), user, pass, host, port, from, replyTo };
 }
 
 function signToken(user: { id: string; email: string; role: RoleName }): string {
@@ -108,13 +109,37 @@ async function resolveCaller(headers: Record<string, string | string[] | undefin
 
 function renderEmailHtml(subject: string, lines: string[], cta?: { label: string; url: string }) {
   const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+  const college = process.env.VITE_COLLEGE_NAME?.trim() || "Gyanmanjari Innovative University";
   const body = lines.map((l) => `<p style="margin:0 0 12px">${esc(l)}</p>`).join("");
   const button = cta
-    ? `<p style="margin:24px 0"><a href="${esc(cta.url)}" style="background:#2563EB;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600;display:inline-block">${esc(cta.label)}</a></p>`
+    ? `<p style="margin:22px 0 12px"><a href="${esc(cta.url)}" style="background:#2563EB;color:#fff;padding:11px 20px;border-radius:8px;text-decoration:none;font-weight:600;display:inline-block">${esc(cta.label)}</a></p><p style="margin:0 0 12px;font-size:12px;color:#64748b;word-break:break-all">Direct link: ${esc(cta.url)}</p>`
     : "";
-  const html = `<!doctype html><html><body style="margin:0;background:#F8FAFC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0f172a"><div style="max-width:560px;margin:24px auto;background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden"><div style="background:#14213D;padding:18px 24px;color:#fff;font-weight:700;font-size:17px">INNOVATE HUB</div><div style="padding:24px"><h2 style="margin:0 0 14px;font-size:18px">${esc(subject)}</h2><div style="font-size:14px;line-height:1.6;color:#334155">${body}</div>${button}</div><div style="padding:14px 24px;background:#f1f5f9;font-size:12px;color:#64748b">Automated message from Innovate Hub.</div></div></body></html>`;
-  const text = `${subject}\n\n${lines.join("\n")}${cta ? `\n\n${cta.label}: ${cta.url}` : ""}`;
+  const html = `<!doctype html><html><body style="margin:0;background:#F8FAFC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0f172a"><div style="max-width:560px;margin:24px auto;background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden"><div style="background:#14213D;padding:18px 24px;color:#fff;font-weight:700;font-size:16px">TechManjari &bull; ${esc(college)}</div><div style="padding:24px"><h2 style="margin:0 0 14px;font-size:18px">${esc(subject)}</h2><div style="font-size:14px;line-height:1.6;color:#334155">${body}</div>${button}</div><div style="padding:14px 24px;background:#f1f5f9;font-size:12px;color:#64748b">TechManjari Event Portal &middot; ${esc(college)}. Reply to this email if you need help.</div></div></body></html>`;
+  const text = `${subject}\n\n${lines.join("\n")}${cta ? `\n\n${cta.label}: ${cta.url}` : ""}\n\n-- TechManjari Event Portal, ${college}`;
   return { html, text };
+}
+
+async function sendSmtpMail(
+  smtp: ReturnType<typeof getSmtpConfig>,
+  to: string,
+  subject: string,
+  html: string,
+  text: string,
+) {
+  const transporter = nodemailer.createTransport({
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.port === 465,
+    auth: { user: smtp.user, pass: smtp.pass },
+  });
+  return transporter.sendMail({
+    from: smtp.from,
+    ...(smtp.replyTo ? { replyTo: smtp.replyTo } : {}),
+    to,
+    subject,
+    html,
+    text,
+  });
 }
 
 async function deliverEmail(
@@ -143,13 +168,7 @@ async function deliverEmail(
   }
 
   try {
-    const transporter = nodemailer.createTransport({
-      host: smtp.host,
-      port: smtp.port,
-      secure: smtp.port === 465,
-      auth: { user: smtp.user, pass: smtp.pass },
-    });
-    const info = await transporter.sendMail({ from: smtp.from, to, subject, html, text });
+    const info = await sendSmtpMail(smtp, to, subject, html, text);
     await db.query(
       `UPDATE public.email_logs SET status = 'SENT', provider_id = $2, sent_at = now(), error = NULL WHERE id = $1`,
       [logId, info.messageId ?? null],
@@ -179,7 +198,12 @@ async function notifyTpos(title: string, message: string, type = "info", link: s
 }
 
 function siteUrl(origin: string): string {
-  return (process.env.SITE_URL?.trim() || origin || "http://localhost:5173").replace(/\/$/, "");
+  const envUrl = process.env.SITE_URL?.trim();
+  const cleanOrigin = origin?.trim();
+  if (envUrl && (!envUrl.includes("localhost") || !cleanOrigin || cleanOrigin.includes("localhost"))) {
+    return envUrl.replace(/\/$/, "");
+  }
+  return (cleanOrigin || envUrl || "http://localhost:5173").replace(/\/$/, "");
 }
 
 async function mentorTeamIds(userId: string): Promise<string[]> {
@@ -1590,17 +1614,16 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
 
       const emailRes = await deliverEmail(
         email,
-        `TechManjari ${ed} Judge Login Credentials`,
+        `TechManjari ${ed} – Judge Portal Invitation`,
         "judge_credentials",
         [
           `Hello ${fullName},`,
-          `You have been appointed as a Judge for TechManjari ${ed} (${catName} category).`,
-          `Login URL: ${appUrl}/login`,
-          `Email: ${email}`,
-          `Temporary Password: ${tempPassword}`,
-          "You will be required to change this password on your first login.",
+          `You have been invited as a Judge for TechManjari ${ed} (${catName} category).`,
+          `Sign-in email: ${email}`,
+          `One-time passcode: ${tempPassword}`,
+          "You will be prompted to set your personal password on first sign-in.",
         ],
-        { label: "Sign In to Judge Portal", url: `${appUrl}/login` },
+        { label: "Open Judge Portal", url: `${appUrl}/login` },
       );
 
       return { judge, temp_password: tempPassword, email_sent: emailRes.sent };
@@ -1958,19 +1981,19 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
       const emailRes = inviteToken
         ? await deliverEmail(
             mentor.official_email,
-            "Activate your Innovate Hub Mentor Account",
+            "TechManjari Mentor Portal – Account Setup",
             "account_invite",
             [
               `Hello ${mentor.full_name},`,
-              `You have been added as a faculty mentor on Innovate Hub and assigned to team "${team.name}" (${team.project_title}).`,
-              "Click the button below to set your password and open the Mentor Portal.",
+              `You have been added as a faculty mentor for TechManjari and assigned to team "${team.name}" (${team.project_title}).`,
+              "Use the link below to set your password and access the Mentor Portal.",
             ],
-            { label: "Activate Mentor Account", url: `${appUrl}/activate?token=${inviteToken}` },
+            { label: "Set Mentor Password", url: `${appUrl}/activate?token=${inviteToken}` },
             team.id,
           )
         : await deliverEmail(
             mentor.official_email,
-            `New team assigned – ${team.name}`,
+            `TechManjari – New team assigned (${team.name})`,
             "mentor_assigned_mentor",
             [`Hello ${mentor.full_name},`, `You have been assigned to mentor "${team.name}" working on "${team.project_title}".`],
             { label: "Open Mentor Portal", url: `${appUrl}/mentor` },
@@ -2005,14 +2028,14 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
 
       const emailRes = await deliverEmail(
         mentor.official_email,
-        "Activate your Innovate Hub Mentor Account",
+        "TechManjari Mentor Portal – Account Setup",
         "account_invite",
         [
           `Hello ${mentor.full_name},`,
-          "You have been invited to the Innovate Hub Mentor Portal.",
-          "Click the button below to set your password and activate your account.",
+          "You have been invited to the TechManjari Mentor Portal.",
+          "Use the link below to set your password and complete your account setup.",
         ],
-        { label: "Set My Password", url: `${appUrl}/activate?token=${inviteToken}` },
+        { label: "Set Mentor Password", url: `${appUrl}/activate?token=${inviteToken}` },
       );
       return { ok: true, email_sent: emailRes.sent, email_error: emailRes.error };
     }
@@ -2038,13 +2061,9 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
         continue;
       }
       try {
-        const transporter = nodemailer.createTransport({
-          host: smtp.host, port: smtp.port, secure: smtp.port === 465,
-          auth: { user: smtp.user, pass: smtp.pass },
-        });
         const p = row.payload ?? {};
         const { html, text } = renderEmailHtml(row.subject, Array.isArray(p.lines) ? p.lines : [row.subject], p.cta);
-        const info = await transporter.sendMail({ from: smtp.from, to: row.to_email, subject: row.subject, html, text });
+        const info = await sendSmtpMail(smtp, row.to_email, row.subject, html, text);
         await db.query(`UPDATE public.email_logs SET status = 'SENT', provider_id = $2, sent_at = now(), error = NULL WHERE id = $1`, [row.id, info.messageId ?? null]);
         sent++;
       } catch (e) {

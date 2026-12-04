@@ -1,0 +1,1219 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import crypto from "node:crypto";
+import pg from "pg";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import nodemailer from "nodemailer";
+
+type RoleName = "tpo" | "team_leader" | "mentor";
+const ROLE_BY_ID: Record<number, RoleName> = { 1: "tpo", 2: "team_leader", 3: "mentor" };
+
+const CATEGORIES = [
+  { id: 1, slug: "startup", name: "Startup" },
+  { id: 2, slug: "research", name: "Research" },
+  { id: 3, slug: "ai", name: "Artificial Intelligence" },
+  { id: 4, slug: "social-impact", name: "Social Impact" },
+];
+
+let pool: pg.Pool | null = null;
+let poolUrl = "";
+
+function getPool(): pg.Pool {
+  const url = process.env.DATABASE_URL?.trim();
+  if (!url) throw new Error("DATABASE_URL is not configured");
+  if (!pool || poolUrl !== url) {
+    poolUrl = url;
+    pool = new pg.Pool({
+      connectionString: url,
+      max: 10,
+      ssl: url.includes("localhost") || url.includes("127.0.0.1") ? undefined : { rejectUnauthorized: false },
+    });
+  }
+  return pool;
+}
+
+function jwtSecret(): string {
+  return process.env.JWT_SECRET?.trim() || "innovate-hub-dev-jwt-secret-change-in-prod";
+}
+
+function getSmtpConfig() {
+  const user = process.env.SMTP_USER?.trim();
+  const pass = process.env.SMTP_PASS?.trim();
+  const host = process.env.SMTP_HOST?.trim() || "smtp.gmail.com";
+  const port = Number(process.env.SMTP_PORT || 465);
+  const from = process.env.EMAIL_FROM?.trim() || (user ? `Innovate Hub <${user}>` : "Innovate Hub <noreply@innovatehub.edu>");
+  return { configured: Boolean(user && pass), user, pass, host, port, from };
+}
+
+function signToken(user: { id: string; email: string; role: RoleName }): string {
+  return jwt.sign({ sub: user.id, email: user.email, role: user.role }, jwtSecret(), { expiresIn: "7d" });
+}
+
+interface AuthUser {
+  id: string;
+  email: string;
+  full_name: string;
+  phone: string | null;
+  role_id: 1 | 2 | 3;
+  role: RoleName;
+  is_active: boolean;
+  activated_at: string | null;
+  created_at: string;
+}
+
+async function resolveCaller(headers: Record<string, string | string[] | undefined>): Promise<AuthUser | null> {
+  const raw = headers.authorization ?? headers.Authorization;
+  const header = Array.isArray(raw) ? raw[0] : raw;
+  if (!header?.startsWith("Bearer ")) return null;
+  const token = header.slice(7).trim();
+  if (!token) return null;
+  try {
+    const decoded = jwt.verify(token, jwtSecret()) as { sub?: string };
+    if (!decoded.sub) return null;
+    const res = await getPool().query(
+      `SELECT u.id, u.email, u.full_name, u.phone, u.role_id, u.is_active, u.activated_at, u.created_at, r.name AS role
+       FROM public.users u
+       JOIN public.roles r ON r.id = u.role_id
+       WHERE u.id = $1`,
+      [decoded.sub],
+    );
+    return (res.rows[0] as AuthUser | undefined) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function renderEmailHtml(subject: string, lines: string[], cta?: { label: string; url: string }) {
+  const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+  const body = lines.map((l) => `<p style="margin:0 0 12px">${esc(l)}</p>`).join("");
+  const button = cta
+    ? `<p style="margin:24px 0"><a href="${esc(cta.url)}" style="background:#2563EB;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600;display:inline-block">${esc(cta.label)}</a></p>`
+    : "";
+  const html = `<!doctype html><html><body style="margin:0;background:#F8FAFC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0f172a"><div style="max-width:560px;margin:24px auto;background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden"><div style="background:#14213D;padding:18px 24px;color:#fff;font-weight:700;font-size:17px">INNOVATE HUB</div><div style="padding:24px"><h2 style="margin:0 0 14px;font-size:18px">${esc(subject)}</h2><div style="font-size:14px;line-height:1.6;color:#334155">${body}</div>${button}</div><div style="padding:14px 24px;background:#f1f5f9;font-size:12px;color:#64748b">Automated message from Innovate Hub.</div></div></body></html>`;
+  const text = `${subject}\n\n${lines.join("\n")}${cta ? `\n\n${cta.label}: ${cta.url}` : ""}`;
+  return { html, text };
+}
+
+async function deliverEmail(
+  to: string,
+  subject: string,
+  template: string,
+  lines: string[],
+  cta?: { label: string; url: string },
+  relatedTeamId?: string | null,
+): Promise<{ sent: boolean; skipped?: boolean; error?: string }> {
+  const db = getPool();
+  const smtp = getSmtpConfig();
+  const { html, text } = renderEmailHtml(subject, lines, cta);
+
+  const logRes = await db.query(
+    `INSERT INTO public.email_logs (to_email, subject, template, payload, status, attempts, related_team_id)
+     VALUES ($1, $2, $3, $4, 'QUEUED', 1, $5) RETURNING id`,
+    [to.toLowerCase(), subject, template, JSON.stringify({ lines, cta }), relatedTeamId ?? null],
+  );
+  const logId = logRes.rows[0].id as string;
+
+  if (!smtp.configured) {
+    const reason = "SMTP_USER / SMTP_PASS not configured in .env";
+    await db.query(`UPDATE public.email_logs SET status = 'SKIPPED', error = $2 WHERE id = $1`, [logId, reason]);
+    return { sent: false, skipped: true, error: reason };
+  }
+
+  try {
+    const transporter = nodemailer.createTransport({
+      host: smtp.host,
+      port: smtp.port,
+      secure: smtp.port === 465,
+      auth: { user: smtp.user, pass: smtp.pass },
+    });
+    const info = await transporter.sendMail({ from: smtp.from, to, subject, html, text });
+    await db.query(
+      `UPDATE public.email_logs SET status = 'SENT', provider_id = $2, sent_at = now(), error = NULL WHERE id = $1`,
+      [logId, info.messageId ?? null],
+    );
+    return { sent: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await db.query(`UPDATE public.email_logs SET status = 'FAILED', error = $2 WHERE id = $1`, [logId, msg.slice(0, 500)]);
+    return { sent: false, error: msg };
+  }
+}
+
+async function notifyUser(userId: string | null | undefined, title: string, message: string, type = "info", link: string | null = null) {
+  if (!userId) return;
+  await getPool().query(
+    `INSERT INTO public.notifications (user_id, title, message, type, link) VALUES ($1, $2, $3, $4, $5)`,
+    [userId, title, message, type, link],
+  );
+}
+
+async function notifyTpos(title: string, message: string, type = "info", link: string | null = null) {
+  await getPool().query(
+    `INSERT INTO public.notifications (user_id, title, message, type, link)
+     SELECT id, $1, $2, $3, $4 FROM public.users WHERE role_id = 1 AND is_active = true`,
+    [title, message, type, link],
+  );
+}
+
+function siteUrl(origin: string): string {
+  return (process.env.SITE_URL?.trim() || origin || "http://localhost:5173").replace(/\/$/, "");
+}
+
+async function mentorTeamIds(userId: string): Promise<string[]> {
+  const r = await getPool().query(
+    `SELECT ma.team_id FROM public.mentor_assignments ma
+     JOIN public.mentor_profiles mp ON mp.id = ma.mentor_id
+     WHERE mp.user_id = $1 AND mp.is_active = true AND ma.status = 'ACTIVE'`,
+    [userId],
+  );
+  return r.rows.map((x) => x.team_id as string);
+}
+
+async function hydrateTeams(rows: any[]): Promise<any[]> {
+  if (rows.length === 0) return [];
+  const db = getPool();
+  const teamIds = rows.map((t) => t.id);
+  const projectIds = [...new Set(rows.map((t) => t.project_id))];
+
+  const [projRes, memRes, assignRes] = await Promise.all([
+    db.query(`SELECT * FROM public.project_ideas WHERE id = ANY($1::uuid[])`, [projectIds]),
+    db.query(
+      `SELECT tm.*, row_to_json(sp.*) AS student
+       FROM public.team_members tm
+       JOIN public.student_profiles sp ON sp.id = tm.student_id
+       WHERE tm.team_id = ANY($1::uuid[])
+       ORDER BY tm.is_leader DESC, tm.joined_at ASC`,
+      [teamIds],
+    ),
+    db.query(
+      `SELECT ma.*, row_to_json(mp.*) AS mentor
+       FROM public.mentor_assignments ma
+       JOIN public.mentor_profiles mp ON mp.id = ma.mentor_id
+       WHERE ma.team_id = ANY($1::uuid[])`,
+      [teamIds],
+    ),
+  ]);
+
+  const projMap = new Map(projRes.rows.map((p) => [p.id, p]));
+  const memMap = new Map<string, any[]>();
+  memRes.rows.forEach((m) => {
+    const arr = memMap.get(m.team_id) ?? [];
+    arr.push(m);
+    memMap.set(m.team_id, arr);
+  });
+  const assignMap = new Map<string, any[]>();
+  assignRes.rows.forEach((a) => {
+    const arr = assignMap.get(a.team_id) ?? [];
+    arr.push(a);
+    assignMap.set(a.team_id, arr);
+  });
+
+  return rows.map((t) => ({
+    ...t,
+    project: projMap.get(t.project_id),
+    members: memMap.get(t.id) ?? [],
+    assignments: assignMap.get(t.id) ?? [],
+  }));
+}
+
+const ALLOWED_TABLES = new Set([
+  "users",
+  "project_ideas",
+  "teams",
+  "mentor_profiles",
+  "mentor_assignments",
+  "additional_member_requests",
+  "project_suggestions",
+  "project_reviews",
+  "review_schedules",
+  "project_approvals",
+  "notifications",
+  "email_logs",
+]);
+
+const SAFE_COL = /^[a-z_][a-z0-9_]*$/;
+
+async function handleQuery(caller: AuthUser | null, body: any) {
+  const db = getPool();
+  const table = String(body.table ?? "");
+  const op = String(body.op ?? "select");
+  if (!ALLOWED_TABLES.has(table)) return { status: 400, body: { data: null, error: { message: `Invalid table ${table}` } } };
+
+  const filters: { col: string; type: "eq" | "neq" | "gte"; val: any }[] = Array.isArray(body.filters) ? body.filters : [];
+  const orders: { col: string; ascending: boolean }[] = Array.isArray(body.orders) ? body.orders : [];
+  const selectSpec = String(body.select ?? "*");
+  const selectOpts = (body.selectOpts ?? {}) as { count?: string; head?: boolean };
+  const singleMode = String(body.singleMode ?? "none");
+  const limitVal = typeof body.limit === "number" ? Math.min(Math.max(body.limit, 1), 1000) : null;
+  const role = caller?.role ?? null;
+
+  const whereParts: string[] = [];
+  const params: any[] = [];
+  const pushParam = (v: any) => {
+    params.push(v);
+    return `$${params.length}`;
+  };
+
+  for (const f of filters) {
+    if (!SAFE_COL.test(f.col)) return { status: 400, body: { data: null, error: { message: `Invalid column ${f.col}` } } };
+    const p = pushParam(f.val);
+    if (f.type === "eq") whereParts.push(`t.${f.col} = ${p}`);
+    else if (f.type === "neq") whereParts.push(`t.${f.col} <> ${p}`);
+    else if (f.type === "gte") whereParts.push(`t.${f.col} >= ${p}`);
+  }
+
+  // Enforce role-scoped access
+  if (op === "select") {
+    if (table === "users") {
+      if (!caller) return { status: 200, body: { data: singleMode === "maybeSingle" ? null : [], error: null } };
+      if (role !== "tpo") whereParts.push(`t.id = ${pushParam(caller.id)}`);
+    } else if (table === "project_ideas") {
+      if (role !== "tpo") whereParts.push(`t.status = 'PUBLISHED'`);
+    } else if (table === "teams") {
+      if (!caller) return { status: 200, body: { data: singleMode === "maybeSingle" ? null : [], error: null } };
+      if (role === "team_leader") whereParts.push(`t.leader_user_id = ${pushParam(caller.id)}`);
+      else if (role === "mentor") {
+        const ids = await mentorTeamIds(caller.id);
+        whereParts.push(`t.id = ANY(${pushParam(ids)}::uuid[])`);
+      }
+    } else if (table === "mentor_profiles" || table === "mentor_assignments" || table === "email_logs") {
+      if (role !== "tpo") return { status: 200, body: { data: singleMode === "maybeSingle" ? null : [], error: null } };
+    } else if (table === "notifications") {
+      if (!caller) return { status: 200, body: { data: [], count: 0, error: null } };
+      whereParts.push(`t.user_id = ${pushParam(caller.id)}`);
+    } else if (table === "additional_member_requests") {
+      if (!caller) return { status: 200, body: { data: [], error: null } };
+      if (role === "team_leader") {
+        whereParts.push(`t.team_id IN (SELECT id FROM public.teams WHERE leader_user_id = ${pushParam(caller.id)})`);
+      } else if (role !== "tpo") {
+        return { status: 200, body: { data: [], error: null } };
+      }
+    } else if (["project_suggestions", "project_reviews", "review_schedules", "project_approvals"].includes(table)) {
+      if (!caller) return { status: 200, body: { data: [], error: null } };
+      if (role === "team_leader") {
+        whereParts.push(`t.team_id IN (SELECT id FROM public.teams WHERE leader_user_id = ${pushParam(caller.id)})`);
+      } else if (role === "mentor") {
+        const ids = await mentorTeamIds(caller.id);
+        whereParts.push(`t.team_id = ANY(${pushParam(ids)}::uuid[])`);
+      }
+    }
+
+    const whereSql = whereParts.length ? `WHERE ${whereParts.join(" AND ")}` : "";
+    if (selectOpts.head) {
+      const cnt = await db.query(`SELECT count(*)::int AS c FROM public.${table} t ${whereSql}`, params);
+      return { status: 200, body: { data: null, count: cnt.rows[0].c, error: null } };
+    }
+
+    const orderParts = orders
+      .filter((o) => SAFE_COL.test(o.col))
+      .map((o) => `t.${o.col} ${o.ascending ? "ASC" : "DESC"}`);
+    const orderSql = orderParts.length ? `ORDER BY ${orderParts.join(", ")}` : "";
+    const limitSql = limitVal ? `LIMIT ${limitVal}` : "";
+
+    let selectExpr = "t.*";
+    let joinSql = "";
+    if (table === "users" && selectSpec.includes("roles(")) {
+      selectExpr = "t.id, t.email, t.full_name, t.phone, t.is_active, t.activated_at, t.created_at, json_build_object('name', r.name) AS roles";
+      joinSql = "JOIN public.roles r ON r.id = t.role_id";
+    } else if (table === "project_ideas" && selectSpec.includes("creator:")) {
+      selectExpr = "t.*, CASE WHEN u.id IS NOT NULL THEN json_build_object('full_name', u.full_name) ELSE NULL END AS creator";
+      joinSql = "LEFT JOIN public.users u ON u.id = t.created_by";
+    } else if (table === "project_suggestions") {
+      selectExpr = "t.*, json_build_object('full_name', mp.full_name) AS mentor, json_build_object('name', tm.name) AS team";
+      joinSql = "LEFT JOIN public.mentor_profiles mp ON mp.id = t.mentor_id LEFT JOIN public.teams tm ON tm.id = t.team_id";
+    } else if (table === "project_reviews") {
+      selectExpr = "t.*, json_build_object('full_name', mp.full_name) AS mentor, json_build_object('name', tm.name, 'project', json_build_object('title', pi.title)) AS team";
+      joinSql = "LEFT JOIN public.mentor_profiles mp ON mp.id = t.mentor_id LEFT JOIN public.teams tm ON tm.id = t.team_id LEFT JOIN public.project_ideas pi ON pi.id = tm.project_id";
+    } else if (table === "review_schedules") {
+      selectExpr = "t.*, json_build_object('name', tm.name, 'registration_id', tm.registration_id) AS team";
+      joinSql = "LEFT JOIN public.teams tm ON tm.id = t.team_id";
+    } else if (table === "additional_member_requests") {
+      selectExpr = "t.*, json_build_object('id', tm.id, 'name', tm.name, 'registration_id', tm.registration_id, 'max_members', tm.max_members) AS team";
+      joinSql = "LEFT JOIN public.teams tm ON tm.id = t.team_id";
+    }
+
+    const res = await db.query(`SELECT ${selectExpr} FROM public.${table} t ${joinSql} ${whereSql} ${orderSql} ${limitSql}`, params);
+    let rows = res.rows;
+    if (table === "teams") rows = await hydrateTeams(rows);
+    if (singleMode === "maybeSingle") {
+      return { status: 200, body: { data: rows[0] ?? null, error: null } };
+    }
+    return { status: 200, body: { data: rows, count: selectOpts.count === "exact" ? rows.length : undefined, error: null } };
+  }
+
+  if (op === "insert") {
+    if (table === "project_ideas") {
+      if (role !== "tpo") return { status: 403, body: { data: null, error: { message: "Only the TPO can create ideas" } } };
+      const p = body.payload;
+      const r = await db.query(
+        `INSERT INTO public.project_ideas (title, category_id, abstract, uniqueness, status, is_featured, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        [String(p.title ?? "").trim(), Number(p.category_id), String(p.abstract ?? "").trim(), String(p.uniqueness ?? "").trim(), p.status === "PUBLISHED" ? "PUBLISHED" : "DRAFT", Boolean(p.is_featured), caller!.id],
+      );
+      return { status: 200, body: { data: r.rows[0], error: null } };
+    }
+    if (table === "mentor_profiles") {
+      if (role !== "tpo") return { status: 403, body: { data: null, error: { message: "Only the TPO can add mentors" } } };
+      const p = body.payload;
+      try {
+        const r = await db.query(
+          `INSERT INTO public.mentor_profiles (full_name, official_email, employee_id, department, designation, contact_number, specialization, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+          [String(p.full_name).trim(), String(p.official_email).trim().toLowerCase(), String(p.employee_id).trim(), String(p.department).trim(), String(p.designation).trim(), String(p.contact_number).trim(), String(p.specialization).trim(), caller!.id],
+        );
+        return { status: 200, body: { data: r.rows[0], error: null } };
+      } catch (e: any) {
+        return { status: 200, body: { data: null, error: { code: e.code, message: e.message } } };
+      }
+    }
+  }
+
+  if (op === "update") {
+    const p = body.payload ?? {};
+    const whereSql = whereParts.length ? `WHERE ${whereParts.join(" AND ")}` : "";
+    if (table === "notifications") {
+      if (!caller) return { status: 401, body: { data: null, error: { message: "Not authenticated" } } };
+      const userParam = pushParam(caller.id);
+      const isReadParam = pushParam(Boolean(p.is_read));
+      const fullWhere = whereSql ? `${whereSql} AND t.user_id = ${userParam}` : `WHERE t.user_id = ${userParam}`;
+      const r = await db.query(`UPDATE public.notifications t SET is_read = ${isReadParam} ${fullWhere} RETURNING *`, params);
+      return { status: 200, body: { data: r.rows, error: null } };
+    }
+    if (table === "project_ideas") {
+      if (role !== "tpo") return { status: 403, body: { data: null, error: { message: "Only the TPO can update ideas" } } };
+      const allowed = ["title", "category_id", "abstract", "uniqueness", "status", "is_featured"];
+      const sets: string[] = [];
+      for (const k of allowed) {
+        if (k in p) sets.push(`${k} = ${pushParam(p[k])}`);
+      }
+      if (!sets.length) return { status: 200, body: { data: [], error: null } };
+      const r = await db.query(`UPDATE public.project_ideas t SET ${sets.join(", ")} ${whereSql} RETURNING *`, params);
+      return { status: 200, body: { data: r.rows, error: null } };
+    }
+    if (table === "mentor_profiles") {
+      if (role !== "tpo") return { status: 403, body: { data: null, error: { message: "Only the TPO can update mentors" } } };
+      const allowed = ["full_name", "employee_id", "department", "designation", "contact_number", "specialization"];
+      const sets: string[] = [];
+      for (const k of allowed) {
+        if (k in p) sets.push(`${k} = ${pushParam(p[k])}`);
+      }
+      try {
+        const r = await db.query(`UPDATE public.mentor_profiles t SET ${sets.join(", ")} ${whereSql} RETURNING *`, params);
+        return { status: 200, body: { data: r.rows, error: null } };
+      } catch (e: any) {
+        return { status: 200, body: { data: null, error: { code: e.code, message: e.message } } };
+      }
+    }
+  }
+
+  if (op === "delete" && table === "project_ideas") {
+    if (role !== "tpo") return { status: 403, body: { data: null, error: { message: "Only the TPO can delete ideas" } } };
+    const whereSql = whereParts.length ? `WHERE ${whereParts.join(" AND ")}` : "";
+    try {
+      const r = await db.query(`DELETE FROM public.project_ideas t ${whereSql} RETURNING *`, params);
+      return { status: 200, body: { data: r.rows, error: null } };
+    } catch (e: any) {
+      return { status: 200, body: { data: null, error: { code: e.code, message: e.message } } };
+    }
+  }
+
+  return { status: 400, body: { data: null, error: { message: `Unsupported ${op} on ${table}` } } };
+}
+
+async function handleRpc(caller: AuthUser | null, fn: string, args: Record<string, any>, origin: string) {
+  const db = getPool();
+  const role = caller?.role ?? null;
+  const appUrl = siteUrl(origin);
+
+  switch (fn) {
+    case "get_public_stats": {
+      const [ideas, teams, students, mentors, approved, byCat] = await Promise.all([
+        db.query(`SELECT count(*)::int AS c FROM public.project_ideas WHERE status = 'PUBLISHED'`),
+        db.query(`SELECT count(*)::int AS c FROM public.teams`),
+        db.query(`SELECT count(*)::int AS c FROM public.student_profiles`),
+        db.query(`SELECT count(*)::int AS c FROM public.mentor_profiles WHERE is_active = true`),
+        db.query(`SELECT count(*)::int AS c FROM public.teams WHERE project_status = 'FINAL_APPROVED'`),
+        db.query(`SELECT pc.slug, count(pi.id)::int AS count FROM public.project_categories pc LEFT JOIN public.project_ideas pi ON pi.category_id = pc.id AND pi.status = 'PUBLISHED' GROUP BY pc.id, pc.slug ORDER BY pc.sort_order`),
+      ]);
+      return {
+        ideas: ideas.rows[0].c,
+        teams: teams.rows[0].c,
+        students: students.rows[0].c,
+        mentors: mentors.rows[0].c,
+        approved: approved.rows[0].c,
+        by_category: byCat.rows,
+      };
+    }
+
+    case "check_enrollment_available": {
+      const r = await db.query(`SELECT 1 FROM public.student_profiles WHERE upper(enrollment_number) = upper($1)`, [String(args.p_enrollment ?? "").trim()]);
+      return r.rowCount === 0;
+    }
+
+    case "check_team_name_available": {
+      const r = await db.query(`SELECT 1 FROM public.teams WHERE lower(name) = lower($1)`, [String(args.p_name ?? "").trim()]);
+      return r.rowCount === 0;
+    }
+
+    case "mark_account_activated": {
+      if (!caller) throw new Error("Not authenticated");
+      await db.query(`UPDATE public.users SET activated_at = COALESCE(activated_at, now()) WHERE id = $1`, [caller.id]);
+      if (caller.role === "mentor") {
+        await db.query(`UPDATE public.mentor_profiles SET account_status = 'ACTIVE' WHERE user_id = $1`, [caller.id]);
+      }
+      return null;
+    }
+
+    case "update_my_profile": {
+      if (!caller) throw new Error("Not authenticated");
+      await db.query(`UPDATE public.users SET full_name = $2, phone = $3 WHERE id = $1`, [caller.id, String(args.p_full_name ?? caller.full_name).trim(), args.p_phone ? String(args.p_phone).trim() : null]);
+      return null;
+    }
+
+    case "mark_all_notifications_read": {
+      if (!caller) throw new Error("Not authenticated");
+      await db.query(`UPDATE public.notifications SET is_read = true WHERE user_id = $1 AND is_read = false`, [caller.id]);
+      return null;
+    }
+
+    case "tpo_dashboard_stats": {
+      if (role !== "tpo") throw new Error("Only the TPO can view dashboard stats");
+      const [counts, byCat, regStats, appStats, monthly] = await Promise.all([
+        db.query(`SELECT
+          (SELECT count(*)::int FROM public.project_ideas) AS total_ideas,
+          (SELECT count(*)::int FROM public.project_ideas WHERE status = 'PUBLISHED') AS published_ideas,
+          (SELECT count(*)::int FROM public.teams) AS total_teams,
+          (SELECT count(*)::int FROM public.student_profiles) AS total_students,
+          (SELECT count(DISTINCT mentor_id)::int FROM public.mentor_assignments WHERE status = 'ACTIVE') AS assigned_mentors,
+          (SELECT count(*)::int FROM public.mentor_profiles WHERE is_active = true) AS total_mentors,
+          (SELECT count(*)::int FROM public.teams WHERE registration_status = 'PENDING') AS pending_registrations,
+          (SELECT count(*)::int FROM public.additional_member_requests WHERE status = 'PENDING') AS pending_member_requests,
+          (SELECT count(*)::int FROM public.teams WHERE registration_status = 'APPROVED' AND project_status IN ('NOT_STARTED','UNDER_REVIEW','MODIFICATIONS_REQUESTED')) AS pending_mentor_reviews,
+          (SELECT count(*)::int FROM public.teams WHERE project_status = 'MENTOR_APPROVED') AS awaiting_final,
+          (SELECT count(*)::int FROM public.teams WHERE project_status = 'FINAL_APPROVED') AS approved_projects,
+          (SELECT count(*)::int FROM public.teams t WHERE t.registration_status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM public.mentor_assignments ma WHERE ma.team_id = t.id AND ma.status = 'ACTIVE')) AS unassigned_teams`),
+        db.query(`SELECT pc.name, pc.slug,
+          (SELECT count(*)::int FROM public.project_ideas pi WHERE pi.category_id = pc.id) AS ideas,
+          (SELECT count(*)::int FROM public.teams t JOIN public.project_ideas pi ON pi.id = t.project_id WHERE pi.category_id = pc.id) AS teams
+          FROM public.project_categories pc ORDER BY pc.sort_order`),
+        db.query(`SELECT s.status, count(t.id)::int AS count
+          FROM (VALUES ('PENDING'), ('APPROVED'), ('REJECTED')) AS s(status)
+          LEFT JOIN public.teams t ON t.registration_status = s.status GROUP BY s.status`),
+        db.query(`SELECT s.status, count(t.id)::int AS count
+          FROM (VALUES ('NOT_STARTED'), ('UNDER_REVIEW'), ('MODIFICATIONS_REQUESTED'), ('MENTOR_APPROVED'), ('FINAL_APPROVED'), ('REJECTED')) AS s(status)
+          LEFT JOIN public.teams t ON t.project_status = s.status GROUP BY s.status`),
+        db.query(`SELECT to_char(m, 'Mon') AS month, count(t.id)::int AS teams
+          FROM generate_series(date_trunc('month', now()) - interval '5 months', date_trunc('month', now()), interval '1 month') AS m
+          LEFT JOIN public.teams t ON date_trunc('month', t.submitted_at) = m
+          GROUP BY m ORDER BY m`),
+      ]);
+      return {
+        ...counts.rows[0],
+        by_category: byCat.rows,
+        registration_stats: regStats.rows,
+        approval_stats: appStats.rows,
+        monthly_registrations: monthly.rows,
+      };
+    }
+
+    case "tpo_set_registration_status": {
+      if (role !== "tpo") throw new Error("Only the TPO can review registrations");
+      const r = await db.query(`SELECT t.*, u.email AS leader_email, u.full_name AS leader_name FROM public.teams t LEFT JOIN public.users u ON u.id = t.leader_user_id WHERE t.id = $1`, [args.p_team]);
+      const team = r.rows[0];
+      if (!team) throw new Error("Team not found");
+      if (team.registration_status !== "PENDING") throw new Error("Registration was already decided");
+      await db.query(
+        `UPDATE public.teams SET registration_status = $2, registration_note = $3, reviewed_at = now(),
+         project_status = CASE WHEN $2 = 'REJECTED' THEN 'REJECTED' ELSE project_status END WHERE id = $1`,
+        [team.id, args.p_status, args.p_note ?? null],
+      );
+      await notifyUser(
+        team.leader_user_id,
+        args.p_status === "APPROVED" ? "Team registration approved" : "Team registration rejected",
+        args.p_status === "APPROVED"
+          ? `Your team "${team.name}" (${team.registration_id}) has been approved.`
+          : `Your registration for "${team.name}" was rejected: ${args.p_note || "See TPO note."}`,
+        args.p_status === "APPROVED" ? "success" : "error",
+        "/team",
+      );
+      if (team.leader_email) {
+        await deliverEmail(
+          team.leader_email,
+          `Registration ${args.p_status} – ${team.name}`,
+          "registration_decision",
+          [
+            `Hi ${team.leader_name},`,
+            `Your team "${team.name}" (${team.registration_id}) registration status is now ${args.p_status}.`,
+            ...(args.p_note ? [`Note: ${args.p_note}`] : []),
+          ],
+          { label: "Open Team Portal", url: `${appUrl}/team` },
+          team.id,
+        );
+      }
+      return null;
+    }
+
+    case "tpo_decide_member_request": {
+      if (role !== "tpo") throw new Error("Only the TPO can decide member requests");
+      const reqRes = await db.query(
+        `SELECT r.*, t.name AS team_name, t.max_members, t.leader_user_id, u.email AS leader_email, u.full_name AS leader_name
+         FROM public.additional_member_requests r
+         JOIN public.teams t ON t.id = r.team_id
+         LEFT JOIN public.users u ON u.id = t.leader_user_id
+         WHERE r.id = $1`,
+        [args.p_request],
+      );
+      const req = reqRes.rows[0];
+      if (!req || req.status !== "PENDING") throw new Error("Request not found or already decided");
+      const status = args.p_approve ? "APPROVED" : "REJECTED";
+      await db.query(
+        `UPDATE public.additional_member_requests SET status = $2, decision_note = $3, decided_by = $4, decided_at = now() WHERE id = $1`,
+        [req.id, status, args.p_note ?? null, caller!.id],
+      );
+      if (args.p_approve) {
+        await db.query(`UPDATE public.teams SET max_members = max_members + $2 WHERE id = $1`, [req.team_id, req.requested_count]);
+      }
+      await notifyUser(
+        req.leader_user_id,
+        args.p_approve ? "Additional member request approved" : "Additional member request rejected",
+        args.p_approve ? `You can now add +${req.requested_count} member(s) in My Team.` : `Request rejected${args.p_note ? `: ${args.p_note}` : "."}`,
+        args.p_approve ? "success" : "error",
+        "/team/members",
+      );
+      if (req.leader_email) {
+        await deliverEmail(
+          req.leader_email,
+          `Member Request ${status} – ${req.team_name}`,
+          "member_request_decision",
+          [`Hi ${req.leader_name},`, `Your request for +${req.requested_count} member(s) was ${status.toLowerCase()}.`, ...(args.p_note ? [`Note: ${args.p_note}`] : [])],
+          { label: "Open Team Portal", url: `${appUrl}/team/members` },
+          req.team_id,
+        );
+      }
+      return null;
+    }
+
+    case "tpo_final_decision": {
+      if (role !== "tpo") throw new Error("Only the TPO can grant final approval");
+      const r = await db.query(
+        `SELECT t.*, pi.title AS project_title, u.email AS leader_email, u.full_name AS leader_name,
+         mp.user_id AS mentor_user_id, mp.official_email AS mentor_email, mp.full_name AS mentor_name
+         FROM public.teams t
+         JOIN public.project_ideas pi ON pi.id = t.project_id
+         LEFT JOIN public.users u ON u.id = t.leader_user_id
+         LEFT JOIN public.mentor_assignments ma ON ma.team_id = t.id AND ma.status = 'ACTIVE'
+         LEFT JOIN public.mentor_profiles mp ON mp.id = ma.mentor_id
+         WHERE t.id = $1`,
+        [args.p_team],
+      );
+      const team = r.rows[0];
+      if (!team) throw new Error("Team not found");
+      if (team.project_status !== "MENTOR_APPROVED") throw new Error("Project must be mentor-approved first");
+      const dec = args.p_decision as "APPROVED" | "REJECTED" | "MODIFICATIONS_REQUESTED";
+      const nextStatus = dec === "APPROVED" ? "FINAL_APPROVED" : dec === "REJECTED" ? "REJECTED" : "MODIFICATIONS_REQUESTED";
+      await db.query(
+        `UPDATE public.teams SET project_status = $2, final_decided_at = CASE WHEN $3 <> 'MODIFICATIONS_REQUESTED' THEN now() ELSE final_decided_at END WHERE id = $1`,
+        [team.id, nextStatus, dec],
+      );
+      await db.query(
+        `INSERT INTO public.project_approvals (team_id, stage, decision, comments, decided_by) VALUES ($1, 'TPO', $2, $3, $4)`,
+        [team.id, dec, args.p_comments ?? null, caller!.id],
+      );
+      const title = dec === "APPROVED" ? "Final approval granted" : dec === "REJECTED" ? "Project rejected by TPO" : "TPO requested modifications";
+      const msg = dec === "APPROVED" ? `"${team.project_title}" is now FINAL APPROVED.` : `"${team.project_title}": ${args.p_comments || "Check TPO comments."}`;
+      const nType = dec === "APPROVED" ? "success" : dec === "REJECTED" ? "error" : "warning";
+      await notifyUser(team.leader_user_id, title, msg, nType, "/team");
+      await notifyUser(team.mentor_user_id, title, msg, nType, `/mentor/projects/${team.id}`);
+      if (team.leader_email) {
+        await deliverEmail(team.leader_email, `${title} – ${team.name}`, "final_decision", [`Hi ${team.leader_name},`, msg], undefined, team.id);
+      }
+      if (team.mentor_email) {
+        await deliverEmail(team.mentor_email, `${title} – ${team.name}`, "final_decision", [`Hello ${team.mentor_name},`, msg], undefined, team.id);
+      }
+      return null;
+    }
+
+    case "leader_add_member": {
+      if (role !== "team_leader" || !caller) throw new Error("Only team leaders can add members");
+      const tr = await db.query(`SELECT id FROM public.teams WHERE leader_user_id = $1`, [caller.id]);
+      const team = tr.rows[0];
+      if (!team) throw new Error("Team not found");
+      const p = args.p;
+      const client = await db.connect();
+      try {
+        await client.query("BEGIN");
+        const sr = await client.query(
+          `INSERT INTO public.student_profiles (full_name, email, contact_number, class_name, semester, enrollment_number, branch, department)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+          [String(p.full_name).trim(), String(p.email).trim().toLowerCase(), String(p.contact_number).trim(), String(p.class_name).trim(), Number(p.semester), String(p.enrollment_number).trim().toUpperCase(), String(p.branch).trim(), String(p.department).trim()],
+        );
+        await client.query(`INSERT INTO public.team_members (team_id, student_id, is_leader) VALUES ($1, $2, false)`, [team.id, sr.rows[0].id]);
+        await client.query("COMMIT");
+      } catch (e) {
+        await client.query("ROLLBACK");
+        throw e;
+      } finally {
+        client.release();
+      }
+      return null;
+    }
+
+    case "leader_update_member": {
+      if (role !== "team_leader" || !caller) throw new Error("Only team leaders can update members");
+      const p = args.p;
+      const chk = await db.query(
+        `SELECT tm.is_leader FROM public.team_members tm JOIN public.teams t ON t.id = tm.team_id
+         WHERE t.leader_user_id = $1 AND tm.student_id = $2`,
+        [caller.id, args.p_student],
+      );
+      if (chk.rowCount === 0) throw new Error("Member not found in your team");
+      await db.query(
+        `UPDATE public.student_profiles SET full_name = $2, email = CASE WHEN $9 THEN email ELSE $3 END,
+         contact_number = $4, class_name = $5, semester = $6, enrollment_number = $7, branch = $8, department = $10
+         WHERE id = $1`,
+        [args.p_student, String(p.full_name).trim(), String(p.email).trim().toLowerCase(), String(p.contact_number).trim(), String(p.class_name).trim(), Number(p.semester), String(p.enrollment_number).trim().toUpperCase(), String(p.branch).trim(), chk.rows[0].is_leader, String(p.department).trim()],
+      );
+      return null;
+    }
+
+    case "leader_remove_member": {
+      if (role !== "team_leader" || !caller) throw new Error("Only team leaders can remove members");
+      const r = await db.query(
+        `SELECT tm.id, tm.is_leader FROM public.team_members tm JOIN public.teams t ON t.id = tm.team_id
+         WHERE t.leader_user_id = $1 AND tm.student_id = $2`,
+        [caller.id, args.p_student],
+      );
+      if (r.rowCount === 0) throw new Error("Member not found");
+      if (r.rows[0].is_leader) throw new Error("The team leader cannot be removed");
+      await db.query(`DELETE FROM public.team_members WHERE id = $1`, [r.rows[0].id]);
+      return null;
+    }
+
+    case "leader_submit_member_request": {
+      if (role !== "team_leader" || !caller) throw new Error("Only team leaders can request additional members");
+      const tr = await db.query(
+        `SELECT t.id, t.name, (SELECT count(*)::int FROM public.team_members WHERE team_id = t.id) AS cnt
+         FROM public.teams t WHERE t.leader_user_id = $1`,
+        [caller.id],
+      );
+      const team = tr.rows[0];
+      if (!team) throw new Error("Team not found");
+      await db.query(
+        `INSERT INTO public.additional_member_requests (team_id, existing_member_count, requested_count, reason, proposed_members)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [team.id, team.cnt, Number(args.p_count), String(args.p_reason).trim(), JSON.stringify(args.p_members ?? [])],
+      );
+      await notifyTpos("Additional member request", `Team "${team.name}" requested +${args.p_count} member(s).`, "info", "/tpo/member-requests");
+      return null;
+    }
+
+    case "leader_mark_improvement": {
+      if (role !== "team_leader" || !caller) throw new Error("Only team leaders can mark improvements");
+      const r = await db.query(
+        `UPDATE public.project_reviews pr SET improvement_status = 'ADDRESSED'
+         FROM public.teams t WHERE pr.team_id = t.id AND t.leader_user_id = $1 AND pr.id = $2
+         RETURNING t.id AS team_id, t.name AS team_name`,
+        [caller.id, args.p_review],
+      );
+      if (r.rowCount === 0) throw new Error("Review not found");
+      const mr = await db.query(
+        `SELECT mp.user_id FROM public.mentor_assignments ma JOIN public.mentor_profiles mp ON mp.id = ma.mentor_id
+         WHERE ma.team_id = $1 AND ma.status = 'ACTIVE'`,
+        [r.rows[0].team_id],
+      );
+      if (mr.rows[0]?.user_id) {
+        await notifyUser(mr.rows[0].user_id, "Improvements addressed", `Team "${r.rows[0].team_name}" marked improvements as addressed.`, "info", `/mentor/projects/${r.rows[0].team_id}`);
+      }
+      return null;
+    }
+
+    case "mentor_dashboard_stats": {
+      if (role !== "mentor" || !caller) throw new Error("Only mentors can view mentor stats");
+      const mpRes = await db.query(`SELECT id FROM public.mentor_profiles WHERE user_id = $1`, [caller.id]);
+      const mpId = mpRes.rows[0]?.id;
+      if (!mpId) return { assigned_teams: 0, pending_reviews: 0, upcoming_reviews: 0, under_review: 0, modifications: 0, accepted: 0, final_approved: 0 };
+      const r = await db.query(
+        `SELECT
+          count(*)::int AS assigned_teams,
+          count(*) FILTER (WHERE t.project_status IN ('NOT_STARTED','UNDER_REVIEW','MODIFICATIONS_REQUESTED'))::int AS pending_reviews,
+          (SELECT count(*)::int FROM public.review_schedules rs WHERE rs.mentor_id = $1 AND rs.status = 'SCHEDULED' AND rs.review_date >= current_date) AS upcoming_reviews,
+          count(*) FILTER (WHERE t.project_status = 'UNDER_REVIEW')::int AS under_review,
+          count(*) FILTER (WHERE t.project_status = 'MODIFICATIONS_REQUESTED')::int AS modifications,
+          count(*) FILTER (WHERE t.project_status IN ('MENTOR_APPROVED','FINAL_APPROVED'))::int AS accepted,
+          count(*) FILTER (WHERE t.project_status = 'FINAL_APPROVED')::int AS final_approved
+         FROM public.mentor_assignments ma
+         JOIN public.teams t ON t.id = ma.team_id
+         WHERE ma.mentor_id = $1 AND ma.status = 'ACTIVE'`,
+        [mpId],
+      );
+      return r.rows[0];
+    }
+
+    case "mentor_add_suggestion": {
+      if (role !== "mentor" || !caller) throw new Error("Only mentors can add suggestions");
+      const mRes = await db.query(
+        `SELECT mp.id, mp.full_name, t.name AS team_name, t.leader_user_id, u.email AS leader_email, u.full_name AS leader_name
+         FROM public.mentor_profiles mp
+         JOIN public.mentor_assignments ma ON ma.mentor_id = mp.id AND ma.status = 'ACTIVE' AND ma.team_id = $2
+         JOIN public.teams t ON t.id = ma.team_id
+         LEFT JOIN public.users u ON u.id = t.leader_user_id
+         WHERE mp.user_id = $1 AND mp.is_active = true`,
+        [caller.id, args.p_team],
+      );
+      const ctx = mRes.rows[0];
+      if (!ctx) throw new Error("You are not assigned to this team");
+      await db.query(
+        `INSERT INTO public.project_suggestions (team_id, mentor_id, title, details, required_improvements) VALUES ($1, $2, $3, $4, $5)`,
+        [args.p_team, ctx.id, String(args.p_title).trim(), String(args.p_details).trim(), args.p_improvements ? String(args.p_improvements).trim() : null],
+      );
+      await db.query(`UPDATE public.teams SET project_status = 'UNDER_REVIEW' WHERE id = $1 AND project_status = 'NOT_STARTED'`, [args.p_team]);
+      await notifyUser(ctx.leader_user_id, "New mentor suggestion", `${ctx.full_name}: ${args.p_title}`, "info", "/team/updates");
+      if (ctx.leader_email) {
+        await deliverEmail(ctx.leader_email, `New Mentor Suggestion – ${ctx.team_name}`, "suggestion_added", [`Hi ${ctx.leader_name},`, `${ctx.full_name} shared a new suggestion: "${args.p_title}".`], { label: "Read suggestion", url: `${appUrl}/team/updates` }, args.p_team);
+      }
+      return null;
+    }
+
+    case "mentor_schedule_review": {
+      if (role !== "mentor" || !caller) throw new Error("Only mentors can schedule reviews");
+      const mRes = await db.query(
+        `SELECT mp.id, mp.full_name, t.name AS team_name, t.leader_user_id, u.email AS leader_email, u.full_name AS leader_name
+         FROM public.mentor_profiles mp
+         JOIN public.mentor_assignments ma ON ma.mentor_id = mp.id AND ma.status = 'ACTIVE' AND ma.team_id = $2
+         JOIN public.teams t ON t.id = ma.team_id
+         LEFT JOIN public.users u ON u.id = t.leader_user_id
+         WHERE mp.user_id = $1 AND mp.is_active = true`,
+        [caller.id, args.p_team],
+      );
+      const ctx = mRes.rows[0];
+      if (!ctx) throw new Error("You are not assigned to this team");
+      await db.query(
+        `INSERT INTO public.review_schedules (team_id, mentor_id, review_date, review_time, review_type, description) VALUES ($1, $2, $3, $4, $5, $6)`,
+        [args.p_team, ctx.id, args.p_date, args.p_time, args.p_type, args.p_description ? String(args.p_description).trim() : null],
+      );
+      await db.query(`UPDATE public.teams SET project_status = 'UNDER_REVIEW' WHERE id = $1 AND project_status = 'NOT_STARTED'`, [args.p_team]);
+      await notifyUser(ctx.leader_user_id, "Review scheduled", `${args.p_type} review scheduled on ${args.p_date} at ${args.p_time}.`, "info", "/team/schedule");
+      if (ctx.leader_email) {
+        await deliverEmail(ctx.leader_email, `Review Scheduled – ${ctx.team_name}`, "review_scheduled", [`Hi ${ctx.leader_name},`, `${ctx.full_name} scheduled a ${args.p_type} review on ${args.p_date} at ${args.p_time}.`], { label: "View schedule", url: `${appUrl}/team/schedule` }, args.p_team);
+      }
+      return null;
+    }
+
+    case "mentor_update_schedule": {
+      if (role !== "mentor" || !caller) throw new Error("Only mentors can update schedules");
+      const r = await db.query(
+        `UPDATE public.review_schedules rs SET status = $3
+         FROM public.mentor_profiles mp, public.teams t
+         WHERE rs.id = $1 AND rs.mentor_id = mp.id AND mp.user_id = $2 AND t.id = rs.team_id
+         RETURNING rs.review_date, t.leader_user_id`,
+        [args.p_schedule, caller.id, args.p_status],
+      );
+      if (r.rowCount === 0) throw new Error("Schedule not found");
+      if (args.p_status === "CANCELLED") {
+        await notifyUser(r.rows[0].leader_user_id, "Review cancelled", `Review on ${r.rows[0].review_date} was cancelled by your mentor.`, "warning", "/team/schedule");
+      }
+      return null;
+    }
+
+    case "mentor_submit_review": {
+      if (role !== "mentor" || !caller) throw new Error("Only mentors can submit reviews");
+      const mRes = await db.query(
+        `SELECT mp.id, mp.full_name, t.name AS team_name, t.leader_user_id, pi.title AS project_title, u.email AS leader_email, u.full_name AS leader_name
+         FROM public.mentor_profiles mp
+         JOIN public.mentor_assignments ma ON ma.mentor_id = mp.id AND ma.status = 'ACTIVE' AND ma.team_id = $2
+         JOIN public.teams t ON t.id = ma.team_id
+         JOIN public.project_ideas pi ON pi.id = t.project_id
+         LEFT JOIN public.users u ON u.id = t.leader_user_id
+         WHERE mp.user_id = $1 AND mp.is_active = true`,
+        [caller.id, args.p_team],
+      );
+      const ctx = mRes.rows[0];
+      if (!ctx) throw new Error("You are not assigned to this team");
+      const dec = args.p_decision as "CONTINUE" | "MODIFICATIONS_REQUESTED" | "ACCEPTED";
+      const impStatus = dec === "MODIFICATIONS_REQUESTED" ? "PENDING" : "NOT_REQUIRED";
+      await db.query(
+        `INSERT INTO public.project_reviews (team_id, mentor_id, schedule_id, decision, comments, required_improvements, improvement_status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [args.p_team, ctx.id, args.p_schedule || null, dec, String(args.p_comments).trim(), args.p_improvements ? String(args.p_improvements).trim() : null, impStatus],
+      );
+      if (args.p_schedule) {
+        await db.query(`UPDATE public.review_schedules SET status = 'COMPLETED' WHERE id = $1`, [args.p_schedule]);
+      }
+      const nextProj = dec === "CONTINUE" ? "UNDER_REVIEW" : dec === "MODIFICATIONS_REQUESTED" ? "MODIFICATIONS_REQUESTED" : "MENTOR_APPROVED";
+      await db.query(`UPDATE public.teams SET project_status = $2 WHERE id = $1`, [args.p_team, nextProj]);
+
+      if (dec === "ACCEPTED") {
+        await db.query(`INSERT INTO public.project_approvals (team_id, stage, decision, comments, decided_by) VALUES ($1, 'MENTOR', 'APPROVED', $2, $3)`, [args.p_team, String(args.p_comments).trim(), caller.id]);
+        await notifyTpos("Project ready for final approval", `Mentor accepted "${ctx.project_title}" by ${ctx.team_name}.`, "success", "/tpo/final-approvals");
+        await notifyUser(ctx.leader_user_id, "Mentor accepted project", `${ctx.full_name} accepted your project and forwarded it to the TPO.`, "success", "/team");
+      } else {
+        await notifyUser(
+          ctx.leader_user_id,
+          dec === "MODIFICATIONS_REQUESTED" ? "Modifications requested" : "New review feedback",
+          `${ctx.full_name}: ${String(args.p_comments).slice(0, 120)}`,
+          dec === "MODIFICATIONS_REQUESTED" ? "warning" : "info",
+          "/team/updates",
+        );
+      }
+      if (ctx.leader_email) {
+        await deliverEmail(ctx.leader_email, `Project Review (${dec}) – ${ctx.team_name}`, "mentor_review", [`Hi ${ctx.leader_name},`, `${ctx.full_name} submitted a review (${dec}) for "${ctx.project_title}".`, `Comments: ${args.p_comments}`], { label: "Open Team Portal", url: `${appUrl}/team/updates` }, args.p_team);
+      }
+      return null;
+    }
+
+    default:
+      throw new Error(`Unknown RPC: ${fn}`);
+  }
+}
+
+async function handleFunction(caller: AuthUser | null, name: string, body: any, origin: string) {
+  const db = getPool();
+  const appUrl = siteUrl(origin);
+
+  if (name === "register-team") {
+    const teamName = String(body.team_name ?? "").trim();
+    const projectId = String(body.project_id ?? "");
+    const leader = body.leader;
+    const members = Array.isArray(body.members) ? body.members : [];
+    if (teamName.length < 3) throw new Error("Team name must be at least 3 characters");
+    if (members.length > 4) throw new Error("A team can have at most 5 members including the leader");
+
+    const ideaRes = await db.query(`SELECT id, title FROM public.project_ideas WHERE id = $1 AND status = 'PUBLISHED'`, [projectId]);
+    if (ideaRes.rowCount === 0) throw new Error("Selected project idea is not available");
+    const idea = ideaRes.rows[0];
+
+    const leaderEmail = String(leader.email).trim().toLowerCase();
+    const token = crypto.randomBytes(24).toString("hex");
+    const tempHash = await bcrypt.hash(process.env.DEMO_PASSWORD?.trim() || "ChangeMe@2026", 10);
+
+    const client = await db.connect();
+    let teamId = "";
+    let registrationId = "";
+    let leaderUserId = "";
+    try {
+      await client.query("BEGIN");
+      const uRes = await client.query(
+        `INSERT INTO public.users (email, password_hash, full_name, role_id, phone, reset_token, reset_expires_at)
+         VALUES ($1, $2, $3, 2, $4, $5, now() + interval '7 days') RETURNING id`,
+        [leaderEmail, tempHash, String(leader.full_name).trim(), String(leader.contact_number).trim(), token],
+      );
+      leaderUserId = uRes.rows[0].id;
+
+      const tRes = await client.query(
+        `INSERT INTO public.teams (name, project_id, leader_user_id) VALUES ($1, $2, $3) RETURNING id, registration_id`,
+        [teamName, projectId, leaderUserId],
+      );
+      teamId = tRes.rows[0].id;
+      registrationId = tRes.rows[0].registration_id;
+
+      const all = [leader, ...members];
+      for (let i = 0; i < all.length; i++) {
+        const s = all[i];
+        const sr = await client.query(
+          `INSERT INTO public.student_profiles (user_id, full_name, email, contact_number, class_name, semester, enrollment_number, branch, department)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+          [i === 0 ? leaderUserId : null, String(s.full_name).trim(), String(s.email).trim().toLowerCase(), String(s.contact_number).trim(), String(s.class_name).trim(), Number(s.semester), String(s.enrollment_number).trim().toUpperCase(), String(s.branch).trim(), String(s.department).trim()],
+        );
+        await client.query(`INSERT INTO public.team_members (team_id, student_id, is_leader) VALUES ($1, $2, $3)`, [teamId, sr.rows[0].id, i === 0]);
+      }
+      await client.query("COMMIT");
+    } catch (e: any) {
+      await client.query("ROLLBACK");
+      if (e.code === "23505") {
+        if (String(e.message).includes("teams_name")) throw new Error("This team name is already taken");
+        if (String(e.message).includes("enrollment")) throw new Error("One of the enrollment numbers is already registered in another team");
+        throw new Error("One of the emails is already registered");
+      }
+      throw e;
+    } finally {
+      client.release();
+    }
+
+    await notifyTpos("New team registered", `Team "${teamName}" (${registrationId}) registered for "${idea.title}".`, "info", `/tpo/teams/${teamId}`);
+    await notifyUser(leaderUserId, "Registration received", `Team "${teamName}" (${registrationId}) is pending TPO review.`, "info", "/team");
+    const emailRes = await deliverEmail(
+      leaderEmail,
+      `Activate your Team Portal account – ${teamName} (${registrationId})`,
+      "account_invite",
+      [
+        `Hi ${leader.full_name},`,
+        `Your team "${teamName}" (${registrationId}) has been registered for "${idea.title}".`,
+        "Click the button below to set your password and activate your Team Portal account.",
+      ],
+      { label: "Activate Team Account", url: `${appUrl}/activate?token=${token}` },
+      teamId,
+    );
+    return { team_id: teamId, registration_id: registrationId, team_name: teamName, email_sent: emailRes.sent };
+  }
+
+  if (name === "mentor-admin") {
+    if (caller?.role !== "tpo") throw new Error("Only the TPO can manage mentors");
+    const action = body.action as "assign" | "resend_invite" | "set_active";
+
+    if (action === "assign") {
+      const mRes = await db.query(`SELECT * FROM public.mentor_profiles WHERE id = $1`, [body.mentor_id]);
+      const tRes = await db.query(
+        `SELECT t.*, pi.title AS project_title, u.email AS leader_email, u.full_name AS leader_name
+         FROM public.teams t JOIN public.project_ideas pi ON pi.id = t.project_id
+         LEFT JOIN public.users u ON u.id = t.leader_user_id WHERE t.id = $1`,
+        [body.team_id],
+      );
+      const mentor = mRes.rows[0];
+      const team = tRes.rows[0];
+      if (!mentor || !team) throw new Error("Team or mentor not found");
+      if (team.registration_status !== "APPROVED") throw new Error("Approve the team registration before assigning a mentor");
+      if (!mentor.is_active) throw new Error("Cannot assign an inactive mentor");
+
+      await db.query(`UPDATE public.mentor_assignments SET status = 'REASSIGNED', ended_at = now() WHERE team_id = $1 AND status = 'ACTIVE'`, [team.id]);
+      await db.query(`INSERT INTO public.mentor_assignments (team_id, mentor_id, assigned_by, status) VALUES ($1, $2, $3, 'ACTIVE')`, [team.id, mentor.id, caller.id]);
+
+      let invited = false;
+      let mentorUserId = mentor.user_id as string | null;
+      let inviteToken: string | null = null;
+      if (!mentorUserId) {
+        inviteToken = crypto.randomBytes(24).toString("hex");
+        const tempHash = await bcrypt.hash(process.env.DEMO_PASSWORD?.trim() || "ChangeMe@2026", 10);
+        const uRes = await db.query(
+          `INSERT INTO public.users (email, password_hash, full_name, role_id, phone, reset_token, reset_expires_at)
+           VALUES ($1, $2, $3, 3, $4, $5, now() + interval '7 days')
+           ON CONFLICT (lower(email)) DO UPDATE SET reset_token = EXCLUDED.reset_token, reset_expires_at = EXCLUDED.reset_expires_at
+           RETURNING id`,
+          [mentor.official_email.toLowerCase(), tempHash, mentor.full_name, mentor.contact_number, inviteToken],
+        );
+        mentorUserId = uRes.rows[0].id;
+        await db.query(`UPDATE public.mentor_profiles SET user_id = $2, account_status = 'INVITED', invited_at = now() WHERE id = $1`, [mentor.id, mentorUserId]);
+        invited = true;
+      }
+
+      await notifyUser(mentorUserId, "New team assigned", `You have been assigned to mentor "${team.name}" – ${team.project_title}.`, "info", `/mentor/projects/${team.id}`);
+      await notifyUser(team.leader_user_id, "Mentor assigned", `${mentor.full_name} has been assigned as your team mentor.`, "success", "/team/mentor");
+
+      const emailRes = inviteToken
+        ? await deliverEmail(
+            mentor.official_email,
+            "Activate your Innovate Hub Mentor Account",
+            "account_invite",
+            [
+              `Hello ${mentor.full_name},`,
+              `You have been added as a faculty mentor on Innovate Hub and assigned to team "${team.name}" (${team.project_title}).`,
+              "Click the button below to set your password and open the Mentor Portal.",
+            ],
+            { label: "Activate Mentor Account", url: `${appUrl}/activate?token=${inviteToken}` },
+            team.id,
+          )
+        : await deliverEmail(
+            mentor.official_email,
+            `New team assigned – ${team.name}`,
+            "mentor_assigned_mentor",
+            [`Hello ${mentor.full_name},`, `You have been assigned to mentor "${team.name}" working on "${team.project_title}".`],
+            { label: "Open Mentor Portal", url: `${appUrl}/mentor` },
+            team.id,
+          );
+      return { ok: true, invited, email_sent: emailRes.sent };
+    }
+
+    const mRes = await db.query(`SELECT * FROM public.mentor_profiles WHERE id = $1`, [body.mentor_id]);
+    const mentor = mRes.rows[0];
+    if (!mentor) throw new Error("Mentor not found");
+
+    if (action === "resend_invite") {
+      if (mentor.account_status === "ACTIVE") throw new Error("This mentor has already activated their account");
+      if (!mentor.is_active) throw new Error("Activate the mentor first");
+      const inviteToken = crypto.randomBytes(24).toString("hex");
+      const tempHash = await bcrypt.hash(process.env.DEMO_PASSWORD?.trim() || "ChangeMe@2026", 10);
+      let mentorUserId = mentor.user_id as string | null;
+      if (!mentorUserId) {
+        const uRes = await db.query(
+          `INSERT INTO public.users (email, password_hash, full_name, role_id, phone, reset_token, reset_expires_at)
+           VALUES ($1, $2, $3, 3, $4, $5, now() + interval '7 days')
+           ON CONFLICT (lower(email)) DO UPDATE SET reset_token = EXCLUDED.reset_token, reset_expires_at = EXCLUDED.reset_expires_at
+           RETURNING id`,
+          [mentor.official_email.toLowerCase(), tempHash, mentor.full_name, mentor.contact_number, inviteToken],
+        );
+        mentorUserId = uRes.rows[0].id;
+      } else {
+        await db.query(`UPDATE public.users SET reset_token = $2, reset_expires_at = now() + interval '7 days' WHERE id = $1`, [mentorUserId, inviteToken]);
+      }
+      await db.query(`UPDATE public.mentor_profiles SET user_id = $2, account_status = 'INVITED', invited_at = now() WHERE id = $1`, [mentor.id, mentorUserId]);
+
+      const emailRes = await deliverEmail(
+        mentor.official_email,
+        "Activate your Innovate Hub Mentor Account",
+        "account_invite",
+        [
+          `Hello ${mentor.full_name},`,
+          "You have been invited to the Innovate Hub Mentor Portal.",
+          "Click the button below to set your password and activate your account.",
+        ],
+        { label: "Set My Password", url: `${appUrl}/activate?token=${inviteToken}` },
+      );
+      return { ok: true, email_sent: emailRes.sent };
+    }
+
+    if (action === "set_active") {
+      const active = Boolean(body.active);
+      await db.query(`UPDATE public.mentor_profiles SET is_active = $2 WHERE id = $1`, [mentor.id, active]);
+      if (mentor.user_id) {
+        await db.query(`UPDATE public.users SET is_active = $2 WHERE id = $1`, [mentor.user_id, active]);
+      }
+      return { ok: true };
+    }
+  }
+
+  if (name === "process-email-queue") {
+    const smtp = getSmtpConfig();
+    const queued = await db.query(`SELECT * FROM public.email_logs WHERE status = 'QUEUED' ORDER BY created_at ASC LIMIT 25`);
+    let sent = 0, failed = 0, skipped = 0;
+    for (const row of queued.rows) {
+      if (!smtp.configured) {
+        await db.query(`UPDATE public.email_logs SET status = 'SKIPPED', error = 'SMTP_USER / SMTP_PASS not configured' WHERE id = $1`, [row.id]);
+        skipped++;
+        continue;
+      }
+      try {
+        const transporter = nodemailer.createTransport({
+          host: smtp.host, port: smtp.port, secure: smtp.port === 465,
+          auth: { user: smtp.user, pass: smtp.pass },
+        });
+        const p = row.payload ?? {};
+        const { html, text } = renderEmailHtml(row.subject, Array.isArray(p.lines) ? p.lines : [row.subject], p.cta);
+        const info = await transporter.sendMail({ from: smtp.from, to: row.to_email, subject: row.subject, html, text });
+        await db.query(`UPDATE public.email_logs SET status = 'SENT', provider_id = $2, sent_at = now(), error = NULL WHERE id = $1`, [row.id, info.messageId ?? null]);
+        sent++;
+      } catch (e) {
+        await db.query(`UPDATE public.email_logs SET status = 'FAILED', error = $2 WHERE id = $1`, [row.id, (e instanceof Error ? e.message : String(e)).slice(0, 500)]);
+        failed++;
+      }
+    }
+    return { sent, failed, skipped };
+  }
+
+  throw new Error(`Unknown function: ${name}`);
+}
+
+export async function handleNeonApiRequest(
+  pathname: string,
+  method: string,
+  headers: Record<string, string | string[] | undefined>,
+  body: any,
+  origin: string,
+): Promise<{ status: number; body: unknown }> {
+  const cleanPath = pathname.replace(/^\/api\/neon/, "") || "/";
+
+  if (cleanPath === "/status" && method === "GET") {
+    const smtp = getSmtpConfig();
+    return {
+      status: 200,
+      body: {
+        neonConfigured: Boolean(process.env.DATABASE_URL?.trim()),
+        emailConfigured: smtp.configured,
+        categories: CATEGORIES.length,
+      },
+    };
+  }
+
+  if (!process.env.DATABASE_URL?.trim()) {
+    return { status: 503, body: { error: "DATABASE_URL is not configured" } };
+  }
+
+  try {
+    const caller = await resolveCaller(headers);
+
+    if (cleanPath === "/auth/session" && method === "GET") {
+      return { status: 200, body: { user: caller } };
+    }
+
+    if (cleanPath === "/auth/signin" && method === "POST") {
+      const email = String(body?.email ?? "").trim().toLowerCase();
+      const password = String(body?.password ?? "");
+      const res = await getPool().query(
+        `SELECT u.*, r.name AS role FROM public.users u JOIN public.roles r ON r.id = u.role_id WHERE lower(u.email) = $1`,
+        [email],
+      );
+      const u = res.rows[0];
+      if (!u || !(await bcrypt.compare(password, u.password_hash))) {
+        return { status: 401, body: { error: "Invalid login credentials" } };
+      }
+      const role = ROLE_BY_ID[u.role_id];
+      const token = signToken({ id: u.id, email: u.email, role });
+      return {
+        status: 200,
+        body: {
+          token,
+          user: { id: u.id, email: u.email, full_name: u.full_name, phone: u.phone, is_active: u.is_active, activated_at: u.activated_at, created_at: u.created_at, role },
+        },
+      };
+    }
+
+    if (cleanPath === "/auth/update-password" && method === "POST") {
+      if (!caller) return { status: 401, body: { error: "Not authenticated" } };
+      const hash = await bcrypt.hash(String(body?.password ?? ""), 10);
+      await getPool().query(`UPDATE public.users SET password_hash = $2, activated_at = COALESCE(activated_at, now()) WHERE id = $1`, [caller.id, hash]);
+      return { status: 200, body: { ok: true } };
+    }
+
+    if (cleanPath === "/auth/forgot-password" && method === "POST") {
+      const email = String(body?.email ?? "").trim().toLowerCase();
+      const res = await getPool().query(`SELECT id, full_name FROM public.users WHERE lower(email) = $1 AND is_active = true`, [email]);
+      if (res.rows[0]) {
+        const token = crypto.randomBytes(24).toString("hex");
+        await getPool().query(`UPDATE public.users SET reset_token = $2, reset_expires_at = now() + interval '1 hour' WHERE id = $1`, [res.rows[0].id, token]);
+        await deliverEmail(
+          email,
+          "Reset your Innovate Hub password",
+          "password_reset",
+          [`Hi ${res.rows[0].full_name},`, "Click the button below to set a new password. This link expires in 1 hour."],
+          { label: "Reset Password", url: `${siteUrl(origin)}/reset-password?token=${token}` },
+        );
+      }
+      return { status: 200, body: { ok: true } };
+    }
+
+    if (cleanPath === "/auth/activate-token" && method === "POST") {
+      const token = String(body?.token ?? "").trim();
+      const password = String(body?.password ?? "");
+      if (!token || password.length < 8) return { status: 400, body: { error: "Invalid or expired activation link" } };
+      const res = await getPool().query(
+        `SELECT u.*, r.name AS role FROM public.users u JOIN public.roles r ON r.id = u.role_id
+         WHERE u.reset_token = $1 AND u.reset_expires_at > now()`,
+        [token],
+      );
+      const u = res.rows[0];
+      if (!u) return { status: 400, body: { error: "This secure link has already been used or has expired." } };
+      const hash = await bcrypt.hash(password, 10);
+      await getPool().query(
+        `UPDATE public.users SET password_hash = $2, activated_at = COALESCE(activated_at, now()), reset_token = NULL, reset_expires_at = NULL WHERE id = $1`,
+        [u.id, hash],
+      );
+      if (u.role === "mentor") {
+        await getPool().query(`UPDATE public.mentor_profiles SET account_status = 'ACTIVE' WHERE user_id = $1`, [u.id]);
+      }
+      const authJwt = signToken({ id: u.id, email: u.email, role: u.role });
+      return {
+        status: 200,
+        body: {
+          token: authJwt,
+          user: { id: u.id, email: u.email, full_name: u.full_name, phone: u.phone, is_active: u.is_active, activated_at: u.activated_at ?? new Date().toISOString(), created_at: u.created_at, role: u.role },
+        },
+      };
+    }
+
+    if (cleanPath === "/query" && method === "POST") {
+      return await handleQuery(caller, body);
+    }
+
+    if (cleanPath === "/rpc" && method === "POST") {
+      const data = await handleRpc(caller, String(body?.fn ?? ""), body?.args ?? {}, origin);
+      return { status: 200, body: { data, error: null } };
+    }
+
+    if (cleanPath === "/function" && method === "POST") {
+      const data = await handleFunction(caller, String(body?.name ?? ""), body?.body ?? {}, origin);
+      return { status: 200, body: { data, error: null } };
+    }
+
+    return { status: 404, body: { error: "Not found" } };
+  } catch (err: any) {
+    return { status: 400, body: { error: err?.message ?? String(err) } };
+  }
+}

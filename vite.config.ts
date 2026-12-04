@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import dotenv from "dotenv";
-import { handleNeonApiRequest } from "./server/neonHandler";
+import { handleNeonApiRequest } from "./server/neonHandler.js";
 
 const DB_FILE = path.resolve(__dirname, "data/local-db.json");
 

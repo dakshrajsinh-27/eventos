@@ -1,5 +1,6 @@
 {
   "rewrites": [
+    { "source": "/api/neon/(.*)", "destination": "/api/neon?path=$1" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ],
   "headers": [

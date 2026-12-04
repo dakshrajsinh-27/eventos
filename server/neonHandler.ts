@@ -11,7 +11,7 @@ import {
   getR2Config,
   uploadDataUrlToCloudinary,
   uploadDataUrlToR2,
-} from "./r2Storage";
+} from "./r2Storage.js";
 
 type RoleName = "tpo" | "team_leader" | "mentor" | "judge";
 const ROLE_BY_ID: Record<number, RoleName> = { 1: "tpo", 2: "team_leader", 3: "mentor", 4: "judge" };

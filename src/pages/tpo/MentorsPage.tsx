@@ -40,11 +40,11 @@ export default function MentorsPage() {
 
   const resend = async (m: Row) => {
     try {
-      const res = await callFunction<{ email_sent?: boolean }>("mentor-admin", { action: "resend_invite", mentor_id: m.id });
+      const res = await callFunction<{ email_sent?: boolean; email_error?: string }>("mentor-admin", { action: "resend_invite", mentor_id: m.id });
       if (isSupabaseConfigured || res.email_sent) {
         toast.success(`Activation email sent to ${m.official_email}`);
       } else {
-        toast.success(`Mentor account invited (${m.official_email}). Configure SMTP_USER and SMTP_PASS in .env for real Gmail delivery.`);
+        toast.warning(`Mentor account invited (${m.official_email}), but email was not sent: ${res.email_error || "Configure SMTP_USER/SMTP_PASS in your server environment variables"}`);
       }
       void q.reload();
     } catch (e) { toast.error(errorMessage(e)); }

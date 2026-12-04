@@ -1976,7 +1976,7 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
             { label: "Open Mentor Portal", url: `${appUrl}/mentor` },
             team.id,
           );
-      return { ok: true, invited, email_sent: emailRes.sent };
+      return { ok: true, invited, email_sent: emailRes.sent, email_error: emailRes.error };
     }
 
     const mRes = await db.query(`SELECT * FROM public.mentor_profiles WHERE id = $1`, [body.mentor_id]);
@@ -2014,7 +2014,7 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
         ],
         { label: "Set My Password", url: `${appUrl}/activate?token=${inviteToken}` },
       );
-      return { ok: true, email_sent: emailRes.sent };
+      return { ok: true, email_sent: emailRes.sent, email_error: emailRes.error };
     }
 
     if (action === "set_active") {

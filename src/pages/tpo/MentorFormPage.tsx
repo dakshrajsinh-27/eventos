@@ -50,11 +50,11 @@ export default function MentorFormPage() {
       if (!editing && invite && res.data) {
         try {
           const created = res.data as MentorProfile;
-          const inv = await callFunction<{ email_sent?: boolean }>("mentor-admin", { action: "resend_invite", mentor_id: created.id });
+          const inv = await callFunction<{ email_sent?: boolean; email_error?: string }>("mentor-admin", { action: "resend_invite", mentor_id: created.id });
           if (isSupabaseConfigured || inv.email_sent) {
             toast.success(`Mentor added and invitation email sent to ${created.official_email}`);
           } else {
-            toast.success(`Mentor account ready for ${created.official_email} (logged in Email Log; configure SMTP_USER and SMTP_PASS in .env for real Gmail delivery)`);
+            toast.warning(`Mentor saved for ${created.official_email}, but email was not sent: ${inv.email_error || "Configure SMTP_USER/SMTP_PASS in your server environment variables"}`);
           }
         } catch (e) {
           toast.error(`Mentor saved, but invite failed: ${errorMessage(e)}`);

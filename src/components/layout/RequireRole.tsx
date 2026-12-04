@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import type { RoleName } from "@/types/database";
 
 /** Route guard. UI convenience only – the database enforces access with RLS. */
-export function RequireRole({ role, loginPath }: { role: RoleName; loginPath: string }) {
+export function RequireRole({ role, loginPath = "/login" }: { role: RoleName; loginPath?: string }) {
   const { session, profile, loading, profileReady, signOut } = useAuth();
   const location = useLocation();
 
@@ -18,12 +18,12 @@ export function RequireRole({ role, loginPath }: { role: RoleName; loginPath: st
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-center">
         <ShieldAlert className="h-12 w-12 text-amber-500" />
         <h1 className="text-xl font-bold text-navy">Account not set up</h1>
-        <p className="max-w-md text-sm text-slate-500">This sign-in is not linked to an Innovate Hub role. Contact the TPO office.</p>
+        <p className="max-w-md text-sm text-slate-500">This sign-in is not linked to a TechManjari role. Contact the TPO office.</p>
         <Button onClick={() => void signOut()}>Sign out</Button>
       </div>
     );
   }
-  if (profile.role !== role || !profile.is_active) {
+  if (!profile.is_active || profile.role !== role) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-center">
         <ShieldAlert className="h-12 w-12 text-amber-500" />
@@ -32,6 +32,9 @@ export function RequireRole({ role, loginPath }: { role: RoleName; loginPath: st
         <Button asChild><Link to={ROLE_HOME[profile.role] ?? "/"}>Go to my portal</Link></Button>
       </div>
     );
+  }
+  if (profile.must_change_password && location.pathname !== "/change-password") {
+    return <Navigate to="/change-password" replace />;
   }
   return <Outlet />;
 }

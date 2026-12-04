@@ -19,16 +19,16 @@ const AuthContext = createContext<AuthState | undefined>(undefined);
 async function loadProfile(userId: string): Promise<AppUser | null> {
   const { data, error } = await supabase
     .from("users")
-    .select("id, email, full_name, phone, is_active, activated_at, created_at, roles(name)")
+    .select("id, email, full_name, phone, is_active, must_change_password, activated_at, created_at, roles(name)")
     .eq("id", userId)
     .maybeSingle();
   if (error || !data) return null;
   const { roles, ...rest } = data as unknown as AppUser & { roles: { name: RoleName } | null };
-  return { ...rest, role: roles?.name ?? ("" as RoleName) };
+  return { ...rest, must_change_password: Boolean(rest.must_change_password), role: roles?.name ?? ("" as RoleName) };
 }
 
-export const ROLE_HOME: Record<RoleName, string> = { tpo: "/tpo", team_leader: "/team", mentor: "/mentor" };
-export const ROLE_LABEL: Record<RoleName, string> = { tpo: "TPO", team_leader: "Team Leader", mentor: "Mentor" };
+export const ROLE_HOME: Record<RoleName, string> = { tpo: "/tpo", team_leader: "/team", mentor: "/mentor", judge: "/judge" };
+export const ROLE_LABEL: Record<RoleName, string> = { tpo: "TPO", team_leader: "Team Leader", mentor: "Mentor", judge: "Judge" };
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);

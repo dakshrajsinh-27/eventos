@@ -17,32 +17,39 @@ $$;
 -- 1. roles
 CREATE TABLE IF NOT EXISTS public.roles (
   id          smallint PRIMARY KEY,
-  name        text NOT NULL UNIQUE CHECK (name IN ('tpo', 'team_leader', 'mentor')),
+  name        text NOT NULL UNIQUE CHECK (name IN ('tpo', 'team_leader', 'mentor', 'judge')),
   description text NOT NULL,
   created_at  timestamptz NOT NULL DEFAULT now()
 );
 
+-- Ensure existing constraint allows 'judge' when upgrading from Phase 1
+ALTER TABLE public.roles DROP CONSTRAINT IF EXISTS roles_name_check;
+ALTER TABLE public.roles ADD CONSTRAINT roles_name_check CHECK (name IN ('tpo', 'team_leader', 'mentor', 'judge'));
+
 INSERT INTO public.roles (id, name, description) VALUES
   (1, 'tpo',         'Training & Placement Officer – platform administrator'),
   (2, 'team_leader', 'Student team leader – manages a registered team'),
-  (3, 'mentor',      'Faculty mentor – reviews assigned projects')
+  (3, 'mentor',      'Faculty mentor – reviews assigned projects'),
+  (4, 'judge',       'Event judge – evaluates and scores assigned projects')
 ON CONFLICT (id) DO NOTHING;
 
 -- 2. users
 CREATE TABLE IF NOT EXISTS public.users (
-  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  email            text NOT NULL,
-  password_hash    text NOT NULL,
-  full_name        text NOT NULL CHECK (char_length(full_name) BETWEEN 2 AND 120),
-  role_id          smallint NOT NULL REFERENCES public.roles (id),
-  phone            text,
-  is_active        boolean NOT NULL DEFAULT true,
-  activated_at     timestamptz,
-  reset_token      text,
-  reset_expires_at timestamptz,
-  created_at       timestamptz NOT NULL DEFAULT now(),
-  updated_at       timestamptz NOT NULL DEFAULT now()
+  id                   uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  email                text NOT NULL,
+  password_hash        text NOT NULL,
+  full_name            text NOT NULL CHECK (char_length(full_name) BETWEEN 2 AND 120),
+  role_id              smallint NOT NULL REFERENCES public.roles (id),
+  phone                text,
+  is_active            boolean NOT NULL DEFAULT true,
+  must_change_password boolean NOT NULL DEFAULT false,
+  activated_at         timestamptz,
+  reset_token          text,
+  reset_expires_at     timestamptz,
+  created_at           timestamptz NOT NULL DEFAULT now(),
+  updated_at           timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS must_change_password boolean NOT NULL DEFAULT false;
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_key ON public.users (lower(email));
 CREATE INDEX IF NOT EXISTS users_role_idx ON public.users (role_id);
 DROP TRIGGER IF EXISTS users_updated_at ON public.users;
@@ -350,3 +357,207 @@ CREATE TABLE IF NOT EXISTS public.email_logs (
   sent_at         timestamptz
 );
 CREATE INDEX IF NOT EXISTS email_logs_status_idx ON public.email_logs (status, created_at);
+
+-- =====================================================================
+-- TECHMANJARI PHASE 2 · Editions, Venue Allocation, Daily Uploads, Visitors, Judges & Scoring
+-- =====================================================================
+
+-- 17. editions
+CREATE TABLE IF NOT EXISTS public.editions (
+  year       smallint PRIMARY KEY CHECK (year IN (2026, 2027, 2028)),
+  name       text NOT NULL,
+  is_default boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+INSERT INTO public.editions (year, name, is_default) VALUES
+  (2026, 'TechManjari 2026', false),
+  (2027, 'TechManjari 2027', true),
+  (2028, 'TechManjari 2028', false)
+ON CONFLICT (year) DO NOTHING;
+
+-- Attach edition_year to teams (default 2027)
+ALTER TABLE public.teams ADD COLUMN IF NOT EXISTS edition_year smallint NOT NULL DEFAULT 2027 REFERENCES public.editions (year);
+CREATE INDEX IF NOT EXISTS teams_edition_idx ON public.teams (edition_year);
+
+-- 18. slots (32 slots per edition: 8 per category, capacity = 10 each)
+CREATE TABLE IF NOT EXISTS public.slots (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  edition_year smallint NOT NULL REFERENCES public.editions (year) ON DELETE CASCADE,
+  category_id  smallint NOT NULL REFERENCES public.project_categories (id),
+  slot_number  smallint NOT NULL CHECK (slot_number BETWEEN 1 AND 8),
+  code         text NOT NULL,
+  capacity     smallint NOT NULL DEFAULT 10 CHECK (capacity = 10),
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (edition_year, code),
+  UNIQUE (edition_year, category_id, slot_number)
+);
+CREATE INDEX IF NOT EXISTS slots_edition_cat_idx ON public.slots (edition_year, category_id, slot_number);
+
+-- Pre-populate all 32 slots for 2026, 2027, 2028 idempotently
+INSERT INTO public.slots (edition_year, category_id, slot_number, code, capacity)
+SELECT e.year, c.cat_id, s.num, c.prefix || '-' || s.num::text, 10
+FROM public.editions e
+CROSS JOIN (VALUES (3, 'AI'), (1, 'ST'), (4, 'SI'), (2, 'RS')) AS c(cat_id, prefix)
+CROSS JOIN generate_series(1, 8) AS s(num)
+ON CONFLICT (edition_year, code) DO NOTHING;
+
+-- 19. slot_positions (positions 1..10 inside each slot)
+CREATE TABLE IF NOT EXISTS public.slot_positions (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  edition_year    smallint NOT NULL REFERENCES public.editions (year) ON DELETE CASCADE,
+  slot_id         uuid NOT NULL REFERENCES public.slots (id) ON DELETE CASCADE,
+  position_number smallint NOT NULL CHECK (position_number BETWEEN 1 AND 10),
+  team_id         uuid NOT NULL REFERENCES public.teams (id) ON DELETE CASCADE,
+  assigned_by     uuid REFERENCES public.users (id) ON DELETE SET NULL,
+  assigned_at     timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (slot_id, position_number),
+  UNIQUE (edition_year, team_id)
+);
+CREATE INDEX IF NOT EXISTS slot_positions_slot_idx ON public.slot_positions (slot_id);
+CREATE INDEX IF NOT EXISTS slot_positions_team_idx ON public.slot_positions (team_id);
+
+CREATE OR REPLACE FUNCTION public.enforce_slot_position_rules()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_slot_cat smallint;
+  v_slot_ed  smallint;
+  v_slot_cap smallint;
+  v_team_cat smallint;
+  v_team_ed  smallint;
+  v_cnt      integer;
+BEGIN
+  SELECT category_id, edition_year, capacity INTO v_slot_cat, v_slot_ed, v_slot_cap
+    FROM public.slots WHERE id = NEW.slot_id FOR UPDATE;
+  IF v_slot_cat IS NULL THEN
+    RAISE EXCEPTION 'Slot not found';
+  END IF;
+
+  SELECT pi.category_id, t.edition_year INTO v_team_cat, v_team_ed
+    FROM public.teams t
+    JOIN public.project_ideas pi ON pi.id = t.project_id
+    WHERE t.id = NEW.team_id;
+  IF v_team_cat IS NULL THEN
+    RAISE EXCEPTION 'Team not found';
+  END IF;
+
+  IF v_team_ed <> v_slot_ed OR NEW.edition_year <> v_slot_ed THEN
+    RAISE EXCEPTION 'Team and slot must belong to the same TechManjari edition';
+  END IF;
+
+  IF v_team_cat <> v_slot_cat THEN
+    RAISE EXCEPTION 'Category mismatch: a team can only be placed in a slot of its own category';
+  END IF;
+
+  SELECT count(*) INTO v_cnt FROM public.slot_positions WHERE slot_id = NEW.slot_id AND id <> NEW.id;
+  IF v_cnt >= v_slot_cap THEN
+    RAISE EXCEPTION 'Slot is already full (10/10)';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS slot_positions_rules ON public.slot_positions;
+CREATE TRIGGER slot_positions_rules BEFORE INSERT OR UPDATE ON public.slot_positions
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_slot_position_rules();
+
+-- 20. daily_uploads (Day 1 to Day 4)
+CREATE TABLE IF NOT EXISTS public.daily_uploads (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  edition_year smallint NOT NULL DEFAULT 2027 REFERENCES public.editions (year) ON DELETE CASCADE,
+  team_id      uuid NOT NULL REFERENCES public.teams (id) ON DELETE CASCADE,
+  mentor_id    uuid REFERENCES public.mentor_profiles (id) ON DELETE SET NULL,
+  day_number   smallint NOT NULL CHECK (day_number BETWEEN 1 AND 4),
+  image_data   text NOT NULL,
+  caption      text,
+  uploaded_by  uuid REFERENCES public.users (id) ON DELETE SET NULL,
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS daily_uploads_edition_day_idx ON public.daily_uploads (edition_year, day_number, created_at DESC);
+CREATE INDEX IF NOT EXISTS daily_uploads_team_day_idx ON public.daily_uploads (team_id, day_number);
+
+-- 21. visitors
+CREATE SEQUENCE IF NOT EXISTS public.visitor_code_seq START 1001;
+
+CREATE TABLE IF NOT EXISTS public.visitors (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  edition_year   smallint NOT NULL DEFAULT 2027 REFERENCES public.editions (year) ON DELETE CASCADE,
+  visitor_code   text NOT NULL UNIQUE,
+  visitor_type   text NOT NULL CHECK (visitor_type IN ('EXPERT', 'GENERAL')),
+  expert_subtype text CHECK (expert_subtype IN ('TECHNICAL', 'SCHOOL') OR expert_subtype IS NULL),
+  full_name      text NOT NULL CHECK (char_length(full_name) BETWEEN 2 AND 120),
+  organization   text,
+  student_count  integer CHECK (student_count IS NULL OR student_count >= 1),
+  email          text,
+  mobile         text NOT NULL CHECK (mobile ~ '^\+?[0-9][0-9 -]{6,16}$'),
+  created_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS visitors_edition_type_idx ON public.visitors (edition_year, visitor_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS visitors_edition_created_idx ON public.visitors (edition_year, created_at DESC);
+
+-- 22. judges
+CREATE TABLE IF NOT EXISTS public.judges (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id      uuid NOT NULL UNIQUE REFERENCES public.users (id) ON DELETE CASCADE,
+  edition_year smallint NOT NULL DEFAULT 2027 REFERENCES public.editions (year) ON DELETE CASCADE,
+  full_name    text NOT NULL CHECK (char_length(full_name) BETWEEN 2 AND 120),
+  email        text NOT NULL,
+  phone        text,
+  organization text,
+  designation  text,
+  category_id  smallint NOT NULL REFERENCES public.project_categories (id),
+  is_active    boolean NOT NULL DEFAULT true,
+  created_by   uuid REFERENCES public.users (id) ON DELETE SET NULL,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS judges_edition_cat_idx ON public.judges (edition_year, category_id);
+DROP TRIGGER IF EXISTS judges_updated_at ON public.judges;
+CREATE TRIGGER judges_updated_at BEFORE UPDATE ON public.judges
+  FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+-- 23. judge_allocations (whole slots or specific teams)
+CREATE TABLE IF NOT EXISTS public.judge_allocations (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  edition_year    smallint NOT NULL REFERENCES public.editions (year) ON DELETE CASCADE,
+  judge_id        uuid NOT NULL REFERENCES public.judges (id) ON DELETE CASCADE,
+  allocation_type text NOT NULL CHECK (allocation_type IN ('SLOT', 'TEAM')),
+  slot_id         uuid REFERENCES public.slots (id) ON DELETE CASCADE,
+  team_id         uuid REFERENCES public.teams (id) ON DELETE CASCADE,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  CHECK (
+    (allocation_type = 'SLOT' AND slot_id IS NOT NULL AND team_id IS NULL) OR
+    (allocation_type = 'TEAM' AND team_id IS NOT NULL AND slot_id IS NULL)
+  )
+);
+CREATE UNIQUE INDEX IF NOT EXISTS judge_alloc_slot_key ON public.judge_allocations (judge_id, slot_id) WHERE slot_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS judge_alloc_team_key ON public.judge_allocations (judge_id, team_id) WHERE team_id IS NOT NULL;
+
+-- 24. scores (5 criteria out of 10 each = 50 total)
+CREATE TABLE IF NOT EXISTS public.scores (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  edition_year        smallint NOT NULL REFERENCES public.editions (year) ON DELETE CASCADE,
+  judge_id            uuid NOT NULL REFERENCES public.judges (id) ON DELETE CASCADE,
+  team_id             uuid NOT NULL REFERENCES public.teams (id) ON DELETE CASCADE,
+  looks_score         numeric(4,2) NOT NULL DEFAULT 0 CHECK (looks_score BETWEEN 0 AND 10),
+  technical_score     numeric(4,2) NOT NULL DEFAULT 0 CHECK (technical_score BETWEEN 0 AND 10),
+  communication_score numeric(4,2) NOT NULL DEFAULT 0 CHECK (communication_score BETWEEN 0 AND 10),
+  innovation_score    numeric(4,2) NOT NULL DEFAULT 0 CHECK (innovation_score BETWEEN 0 AND 10),
+  impact_score        numeric(4,2) NOT NULL DEFAULT 0 CHECK (impact_score BETWEEN 0 AND 10),
+  total_score         numeric(5,2) GENERATED ALWAYS AS (looks_score + technical_score + communication_score + innovation_score + impact_score) STORED,
+  remarks             text,
+  status              text NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'SUBMITTED')),
+  is_locked           boolean NOT NULL DEFAULT false,
+  submitted_at        timestamptz,
+  unlocked_at         timestamptz,
+  unlocked_by         uuid REFERENCES public.users (id) ON DELETE SET NULL,
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  updated_at          timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (judge_id, team_id)
+);
+CREATE INDEX IF NOT EXISTS scores_edition_team_idx ON public.scores (edition_year, team_id, status);
+DROP TRIGGER IF EXISTS scores_updated_at ON public.scores;
+CREATE TRIGGER scores_updated_at BEFORE UPDATE ON public.scores
+  FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();

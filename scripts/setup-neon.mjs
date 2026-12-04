@@ -52,15 +52,16 @@ async function main() {
   await pool.query(sql);
 
   const existing = await pool.query("SELECT count(*)::int AS c FROM public.users");
+  const hash = await bcrypt.hash(PASSWORD, 10);
   if (existing.rows[0].c > 0) {
-    console.log("• Database already contains users – schema updated, skipping demo seed.");
+    console.log("• Database already contains Phase 1 users – ensuring Phase 2 demo seed...");
+    await seedPhase2(hash);
     return;
   }
 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const hash = await bcrypt.hash(PASSWORD, 10);
 
     console.log("• Creating TPO admin account...");
     const tpoRes = await client.query(
@@ -267,13 +268,182 @@ async function main() {
     );
 
     await client.query("COMMIT");
-    console.log("\n✅ Neon database ready! Demo password:", PASSWORD);
-    console.log("   TPO Login:    tpo@innovatehub.edu");
-    console.log("   Mentor Login: kavita.mehta@innovatehub.edu");
-    console.log("   Team Login:   aarav.shah@innovatehub.edu");
+    console.log("\n✅ Phase 1 seed ready!");
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
+  } finally {
+    client.release();
+  }
+
+  await seedPhase2(hash);
+  console.log("\n✅ Neon database ready! Demo password:", PASSWORD);
+  console.log("   TPO Login:    tpo@innovatehub.edu");
+  console.log("   Mentor Login: kavita.mehta@innovatehub.edu");
+  console.log("   Team Login:   aarav.shah@innovatehub.edu");
+  console.log("   Judge Login:  judge.ai@innovatehub.edu");
+}
+
+async function seedPhase2(hash) {
+  const teamCountRes = await pool.query(`SELECT count(*)::int AS c FROM public.teams WHERE edition_year = 2027`);
+  if (teamCountRes.rows[0].c >= 24) {
+    console.log("• TechManjari 2027 Phase 2 demo data already present.");
+    return;
+  }
+
+  console.log("• Seeding TechManjari 2027 Phase 2 demo data (24 teams, AI-1 full 10/10, 2 judges, 3 visitors)...");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const tpoRes = await client.query(`SELECT id FROM public.users WHERE role_id = 1 LIMIT 1`);
+    const tpoId = tpoRes.rows[0]?.id ?? null;
+    const ideasRes = await client.query(`SELECT id, category_id, title FROM public.project_ideas WHERE status = 'PUBLISHED' ORDER BY created_at ASC`);
+    const ideasByCat = new Map();
+    for (const row of ideasRes.rows) {
+      if (!ideasByCat.has(row.category_id)) ideasByCat.set(row.category_id, []);
+      ideasByCat.get(row.category_id).push(row.id);
+    }
+    const mentorsRes = await client.query(`SELECT id FROM public.mentor_profiles WHERE is_active = true ORDER BY created_at ASC`);
+    const mentorIds = mentorsRes.rows.map((r) => r.id);
+
+    // Ensure at least 24 teams exist in 2027
+    const existingTeamsRes = await client.query(
+      `SELECT t.id, t.name, pi.category_id FROM public.teams t JOIN public.project_ideas pi ON pi.id = t.project_id WHERE t.edition_year = 2027`,
+    );
+    const existingTeams = existingTeamsRes.rows;
+
+    const extraSpecs = [
+      [3, "Neural Ninjas", "Vikram Desai", "Computer Engineering", "AI-1", 2],
+      [3, "Visionary Bots", "Ananya Kulkarni", "Computer Engineering", "AI-1", 3],
+      [3, "DeepMind Builders", "Rohan Parmar", "Information Technology", "AI-1", 4],
+      [3, "Tensor Titans", "Priya Jadeja", "Computer Science", "AI-1", 5],
+      [3, "Prompt Pioneers", "Siddharth Joshi", "Computer Engineering", "AI-1", 6],
+      [3, "EdgeAI Spark", "Kavya Trivedi", "Electronics & Communication", "AI-1", 7],
+      [3, "AgriSense AI", "Manan Gohil", "Information Technology", "AI-1", 8],
+      [3, "MedScan Labs", "Diya Rathod", "Computer Science", "AI-1", 9],
+      [3, "VoiceBridge AI", "Yash Chauhan", "Computer Engineering", "AI-1", 10],
+      [3, "Sentinels AI", "Neha Solanki", "Information Technology", "AI-2", 1],
+      [3, "AutoGrade ML", "Kunal Dave", "Computer Science", "AI-2", 2],
+      [1, "FinFlow Campus", "Tanvi Mehta", "Management", "ST-1", 2],
+      [1, "SkillSwap Hub", "Aditya Bhatt", "Information Technology", "ST-1", 3],
+      [1, "LocalKart D2C", "Nandini Vyas", "Management", "ST-1", 4],
+      [4, "EduSign Connect", "Aryan Patel", "Computer Engineering", "SI-1", 2],
+      [4, "CleanWater Mesh", "Shruti Pandya", "Civil Engineering", "SI-1", 3],
+      [2, "NanoFilter Lab", "Devanshi Shah", "Mechanical Engineering", "RS-1", 2],
+      [2, "SolarTrack Research", "Jayesh Parmar", "Electrical Engineering", "RS-1", 3],
+      [1, "CampusPrint Express", "Maitri Shukla", "Information Technology", null, null],
+      [4, "SafeRoute Women", "Hinal Barot", "Computer Science", null, null],
+    ];
+
+    const slotRes = await client.query(`SELECT id, code FROM public.slots WHERE edition_year = 2027`);
+    const slotByCode = new Map(slotRes.rows.map((s) => [s.code, s.id]));
+
+    // Place Phase 1 teams into initial slots if not yet placed
+    const phase1Slots = {
+      "Code Crusaders": ["AI-1", 1],
+      "Waste Warriors": ["ST-1", 1],
+      "Pathfinders": ["SI-1", 1],
+      "Green Pixels": ["RS-1", 1],
+    };
+    for (const t of existingTeams) {
+      const target = phase1Slots[t.name];
+      if (target && slotByCode.get(target[0])) {
+        await client.query(
+          `INSERT INTO public.slot_positions (edition_year, slot_id, position_number, team_id, assigned_by)
+           VALUES (2027, $1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+          [slotByCode.get(target[0]), target[1], t.id, tpoId],
+        );
+      }
+    }
+
+    let idx = 100;
+    for (const [catId, teamName, leaderName, dept, slotCode, posNum] of extraSpecs) {
+      idx++;
+      if (existingTeams.some((t) => t.name === teamName)) continue;
+      const email = `${leaderName.toLowerCase().replace(/\s+/g, ".")}@innovatehub.edu`;
+      const enr = `230123107${idx}`;
+      const uRes = await client.query(
+        `INSERT INTO public.users (email, password_hash, full_name, role_id, phone, activated_at)
+         VALUES ($1, $2, $3, 2, $4, now()) ON CONFLICT (lower(email)) DO UPDATE SET full_name = EXCLUDED.full_name RETURNING id`,
+        [email, hash, leaderName, `98251${idx}01`],
+      );
+      const leaderUid = uRes.rows[0].id;
+      const ideaPool = ideasByCat.get(catId) ?? ideasRes.rows.map((r) => r.id);
+      const projectId = ideaPool[idx % ideaPool.length];
+      const tr = await client.query(
+        `INSERT INTO public.teams (edition_year, name, project_id, leader_user_id, registration_status, project_status, reviewed_at)
+         VALUES (2027, $1, $2, $3, 'APPROVED', 'UNDER_REVIEW', now()) RETURNING id`,
+        [teamName, projectId, leaderUid],
+      );
+      const teamId = tr.rows[0].id;
+      const sr = await client.query(
+        `INSERT INTO public.student_profiles (user_id, full_name, email, contact_number, class_name, semester, enrollment_number, branch, department)
+         VALUES ($1, $2, $3, $4, 'TY-A', 6, $5, $6, $6) RETURNING id`,
+        [leaderUid, leaderName, email, `98251${idx}01`, enr, dept],
+      );
+      await client.query(`INSERT INTO public.team_members (team_id, student_id, is_leader) VALUES ($1, $2, true)`, [teamId, sr.rows[0].id]);
+      if (mentorIds.length > 0) {
+        await client.query(
+          `INSERT INTO public.mentor_assignments (team_id, mentor_id, assigned_by, status) VALUES ($1, $2, $3, 'ACTIVE')`,
+          [teamId, mentorIds[idx % mentorIds.length], tpoId],
+        );
+      }
+      if (slotCode && posNum && slotByCode.get(slotCode)) {
+        await client.query(
+          `INSERT INTO public.slot_positions (edition_year, slot_id, position_number, team_id, assigned_by)
+           VALUES (2027, $1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+          [slotByCode.get(slotCode), posNum, teamId, tpoId],
+        );
+      }
+    }
+
+    // Seed 2 Judges if none exist in 2027
+    const jCnt = await client.query(`SELECT count(*)::int AS c FROM public.judges WHERE edition_year = 2027`);
+    if (jCnt.rows[0].c === 0) {
+      const judgeSpecs = [
+        ["Dr. Sameer Kulkarni", "judge.ai@innovatehub.edu", "9898011101", "TCS Research", "Principal AI Scientist", 3, ["AI-1", "AI-2"]],
+        ["Ms. Ritu Deshmukh", "judge.startup@innovatehub.edu", "9898011102", "iCreate Gujarat", "Venture Partner", 1, ["ST-1"]],
+      ];
+      for (const [name, email, phone, org, desig, catId, slotCodes] of judgeSpecs) {
+        const ju = await client.query(
+          `INSERT INTO public.users (email, password_hash, full_name, role_id, phone, must_change_password, activated_at)
+           VALUES ($1, $2, $3, 4, $4, false, now()) RETURNING id`,
+          [email, hash, name, phone],
+        );
+        const jr = await client.query(
+          `INSERT INTO public.judges (user_id, edition_year, full_name, email, phone, organization, designation, category_id, created_by)
+           VALUES ($1, 2027, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+          [ju.rows[0].id, name, email, phone, org, desig, catId, tpoId],
+        );
+        for (const sc of slotCodes) {
+          if (slotByCode.get(sc)) {
+            await client.query(
+              `INSERT INTO public.judge_allocations (edition_year, judge_id, allocation_type, slot_id)
+               VALUES (2027, $1, 'SLOT', $2) ON CONFLICT DO NOTHING`,
+              [jr.rows[0].id, slotByCode.get(sc)],
+            );
+          }
+        }
+      }
+    }
+
+    // Seed 3 Visitors if none exist in 2027
+    const vCnt = await client.query(`SELECT count(*)::int AS c FROM public.visitors WHERE edition_year = 2027`);
+    if (vCnt.rows[0].c === 0) {
+      await client.query(
+        `INSERT INTO public.visitors (edition_year, visitor_code, visitor_type, expert_subtype, full_name, organization, student_count, email, mobile)
+         VALUES
+           (2027, 'TM27-EXP-0001', 'EXPERT', 'TECHNICAL', 'Arvind Patel', 'eInfochips (Arrow Electronics)', NULL, 'arvind.patel@example.com', '9825099001'),
+           (2027, 'TM27-EXP-0002', 'EXPERT', 'SCHOOL', 'Meenakshi Joshi', 'Shree Swaminarayan Gurukul School', 35, 'meenakshi.joshi@example.com', '9825099002'),
+           (2027, 'TM27-VIS-0003', 'GENERAL', NULL, 'Kishan Dave', NULL, NULL, NULL, '9825099003')`,
+      );
+    }
+
+    await client.query("COMMIT");
+    console.log("• TechManjari 2027 Phase 2 seed complete.");
+  } catch (e) {
+    await client.query("ROLLBACK");
+    throw e;
   } finally {
     client.release();
   }

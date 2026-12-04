@@ -96,3 +96,56 @@ export const passwordSchema = z
     confirm: z.string(),
   })
   .refine((v) => v.password === v.confirm, { message: "Passwords do not match", path: ["confirm"] });
+
+export const judgeCreateSchema = z.object({
+  full_name: z.string().trim().min(2, "Full name is required").max(120),
+  email: z.string().trim().email("Enter a valid email"),
+  phone: z.string().trim().regex(PHONE_RE, "Enter a valid mobile number").optional().or(z.literal("")),
+  organization: z.string().trim().max(120).optional().or(z.literal("")),
+  designation: z.string().trim().max(120).optional().or(z.literal("")),
+  category_id: z.coerce.number().int().min(1).max(4),
+});
+export type JudgeCreateForm = z.infer<typeof judgeCreateSchema>;
+
+export const scoreSchema = z.object({
+  looks_score: z.coerce.number().min(0, "0 to 10").max(10, "0 to 10"),
+  technical_score: z.coerce.number().min(0, "0 to 10").max(10, "0 to 10"),
+  communication_score: z.coerce.number().min(0, "0 to 10").max(10, "0 to 10"),
+  innovation_score: z.coerce.number().min(0, "0 to 10").max(10, "0 to 10"),
+  impact_score: z.coerce.number().min(0, "0 to 10").max(10, "0 to 10"),
+  remarks: z.string().trim().max(1500).optional().or(z.literal("")),
+});
+export type ScoreForm = z.infer<typeof scoreSchema>;
+
+export const visitorSchema = z
+  .object({
+    edition_year: z.coerce.number().int().refine((v) => [2026, 2027, 2028].includes(v), "Invalid edition"),
+    visitor_type: z.enum(["EXPERT", "GENERAL"]),
+    expert_subtype: z.enum(["TECHNICAL", "SCHOOL"]).nullable().optional(),
+    full_name: z.string().trim().min(2, "Full name is required").max(120),
+    organization: z.string().trim().max(160).optional().or(z.literal("")),
+    student_count: z.coerce.number().int().min(1, "At least 1 student").max(500).optional().nullable(),
+    email: z.string().trim().optional().or(z.literal("")),
+    mobile: z.string().trim().regex(PHONE_RE, "Enter a valid mobile number"),
+  })
+  .superRefine((v, ctx) => {
+    if (v.visitor_type === "EXPERT") {
+      if (!v.expert_subtype) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Select expert sub-type", path: ["expert_subtype"] });
+      }
+      if (!v.organization || v.organization.trim().length < 2) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: v.expert_subtype === "SCHOOL" ? "School name is required" : "Office or company name is required",
+          path: ["organization"],
+        });
+      }
+      if (!v.email || !/^\S+@\S+\.\S+$/.test(v.email.trim())) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Valid email is required for expert visitors", path: ["email"] });
+      }
+      if (v.expert_subtype === "SCHOOL" && (!v.student_count || v.student_count < 1)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Enter number of students coming", path: ["student_count"] });
+      }
+    }
+  });
+export type VisitorForm = z.infer<typeof visitorSchema>;

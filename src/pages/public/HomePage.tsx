@@ -46,6 +46,7 @@ export default function HomePage() {
             <div className="mt-8 flex flex-wrap gap-3">
               <Button asChild size="lg" variant="teal"><Link to="/ideas"><Compass /> Explore Ideas</Link></Button>
               <Button asChild size="lg" variant="white"><Link to="/register"><Users /> Register Your Team</Link></Button>
+              <Button asChild size="lg" variant="outline" className="border-white/30 bg-white/5 text-white hover:bg-white/10 hover:text-white"><Link to="/visitor-register"><Award /> Visitor Pass (e-ID)</Link></Button>
             </div>
           </div>
           <div className="relative hidden lg:block">

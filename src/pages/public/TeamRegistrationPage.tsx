@@ -10,7 +10,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { CategoryBadge, EmptyState, FieldError, InfoRow, LoadingScreen } from "@/components/common/misc";
 import { StudentFields } from "@/components/common/StudentFields";
-import { categoryById } from "@/lib/constants";
+import { Select } from "@/components/ui/input";
+import { categoryById, DEFAULT_EDITION, EDITIONS } from "@/lib/constants";
 import { callFunction, rpc, supabase } from "@/lib/supabase";
 import { emptyStudent, teamRegistrationSchema, type TeamRegistrationForm } from "@/lib/validation";
 import { unwrap, useQuery } from "@/hooks/useQuery";
@@ -26,6 +27,7 @@ export default function TeamRegistrationPage() {
   const [step, setStep] = useState(0);
   const [ideaSearch, setIdeaSearch] = useState("");
   const [agree, setAgree] = useState(false);
+  const [editionYear, setEditionYear] = useState<number>(DEFAULT_EDITION);
   const [submitting, setSubmitting] = useState(false);
   const [checkingName, setCheckingName] = useState(false);
 
@@ -82,7 +84,7 @@ export default function TeamRegistrationPage() {
     if (!agree) return toast.error("Please confirm the declaration");
     setSubmitting(true);
     try {
-      const res = await callFunction<{ registration_id: string; team_name: string }>("register-team", values);
+      const res = await callFunction<{ registration_id: string; team_name: string }>("register-team", { ...values, edition_year: editionYear });
       navigate("/register/success", {
         replace: true,
         state: { registrationId: res.registration_id, teamName: res.team_name, email: values.leader.email, project: selected?.title },
@@ -158,10 +160,18 @@ export default function TeamRegistrationPage() {
                   <h2 className="text-xl font-bold text-navy">Step 2 · Team details</h2>
                   <p className="mt-1 text-sm text-slate-500">Give your team a unique name.</p>
                 </div>
-                <div>
-                  <Label htmlFor="team_name">Team Name *</Label>
-                  <Input id="team_name" {...register("team_name")} aria-invalid={!!errors.team_name} placeholder="e.g. Code Crusaders" className="mt-1.5" />
-                  <FieldError message={errors.team_name?.message} />
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <Label htmlFor="team_name">Team Name *</Label>
+                    <Input id="team_name" {...register("team_name")} aria-invalid={!!errors.team_name} placeholder="e.g. Code Crusaders" className="mt-1.5" />
+                    <FieldError message={errors.team_name?.message} />
+                  </div>
+                  <div>
+                    <Label htmlFor="edition_year">TechManjari Edition *</Label>
+                    <Select id="edition_year" value={String(editionYear)} onChange={(e) => setEditionYear(Number(e.target.value))} className="mt-1.5">
+                      {EDITIONS.map((yr) => <option key={yr} value={yr}>TechManjari {yr}</option>)}
+                    </Select>
+                  </div>
                 </div>
                 {selected && (
                   <div className="rounded-xl border bg-slate-50 p-4">

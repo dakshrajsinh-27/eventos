@@ -7,8 +7,10 @@ export const TEAM_SELECT = `*,
   members:team_members(*, student:student_profiles(*)),
   assignments:mentor_assignments(*, mentor:mentor_profiles(*))`;
 
-export async function fetchTeams(): Promise<Team[]> {
-  return unwrap(await supabase.from("teams").select(TEAM_SELECT).order("submitted_at", { ascending: false })) as Team[];
+export async function fetchTeams(editionYear?: number): Promise<Team[]> {
+  let q = supabase.from("teams").select(TEAM_SELECT);
+  if (editionYear) q = q.eq("edition_year", editionYear);
+  return unwrap(await q.order("submitted_at", { ascending: false })) as Team[];
 }
 
 export async function fetchTeam(id: string): Promise<Team | null> {

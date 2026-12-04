@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { ArrowRight, BadgeCheck, CalendarClock, ClipboardList, GraduationCap, Hash, Lightbulb, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { EmptyState, ErrorState, LoadingScreen, PageHeader, StatusBadge } from "@/components/common/misc";
+import { EmptyState, ErrorState, LoadingScreen, LocationBadge, PageHeader, StatusBadge } from "@/components/common/misc";
 import { NotificationIcon } from "@/components/common/NotificationIcon";
 import { WorkflowProgress, reviewTypeLabel } from "@/components/common/TeamWidgets";
 import { useMyTeam } from "@/hooks/useMyTeam";
@@ -25,14 +25,18 @@ export default function TeamDashboard() {
 
   const tiles = [
     { label: "Team Name", value: team.name, icon: Users, tone: "bg-royal-50 text-royal" },
-    { label: "Registration ID", value: <span className="font-mono">{team.registration_id}</span>, icon: Hash, tone: "bg-navy-50 text-navy" },
+    { label: "Venue Location", value: <LocationBadge location={team.slot_position?.location_code} />, icon: Hash, tone: "bg-indigo-50 text-indigo-600" },
     { label: "Registration Status", value: <StatusBadge status={team.registration_status} />, icon: ClipboardList, tone: "bg-amber-50 text-amber-600" },
     { label: "Project Approval", value: <StatusBadge status={team.project_status} />, icon: BadgeCheck, tone: "bg-emerald-50 text-emerald-600" },
   ];
 
   return (
     <div>
-      <PageHeader title="Team Dashboard" description="Everything about your team and project in one place." />
+      <PageHeader
+        title="Team Dashboard"
+        description={`TechManjari ${team.edition_year ?? 2027} · ${team.registration_id} · Everything about your team and project in one place.`}
+        actions={<Button asChild variant="teal"><Link to="/team/daily-uploads">Upload Daily Progress</Link></Button>}
+      />
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {tiles.map((t) => (
           <Card key={t.label} className="flex items-center gap-4 p-5">

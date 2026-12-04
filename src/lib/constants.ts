@@ -1,7 +1,41 @@
 import { Brain, FlaskConical, HeartHandshake, Rocket, type LucideIcon } from "lucide-react";
+import type { EditionYear } from "@/types/database";
 
 export const COLLEGE_NAME = (import.meta.env.VITE_COLLEGE_NAME as string) || "Your College of Engineering";
 export const COLLEGE_ADDRESS = (import.meta.env.VITE_COLLEGE_ADDRESS as string) || "Campus Road, Your City";
+export const EVENT_NAME = "TechManjari";
+
+export const EDITIONS: EditionYear[] = [2026, 2027, 2028];
+export const DEFAULT_EDITION: EditionYear = 2027;
+export const FEST_DAYS = [
+  { day: 1 as const, label: "Day 1", full: "TechManjari Day 1" },
+  { day: 2 as const, label: "Day 2", full: "TechManjari Day 2" },
+  { day: 3 as const, label: "Day 3", full: "TechManjari Day 3" },
+  { day: 4 as const, label: "Day 4", full: "TechManjari Day 4" },
+];
+
+export const SLOT_CAPACITY = 10;
+export const SLOTS_PER_CATEGORY = 8;
+export const SLOT_PREFIX_BY_CATEGORY: Record<number, string> = {
+  3: "AI",
+  1: "ST",
+  4: "SI",
+  2: "RS",
+};
+/** Display order requested: AI, Startup, Social Impact, Research */
+export const CATEGORY_FLOOR_ORDER = [3, 1, 4, 2];
+
+export function formatLocationCode(slotCode: string, positionNumber: number): string {
+  return `${slotCode}/${String(positionNumber).padStart(2, "0")}`;
+}
+
+export const SCORE_CRITERIA = [
+  { key: "looks_score" as const, label: "Looks / Presentation Design", short: "Looks", max: 10 },
+  { key: "technical_score" as const, label: "Technical Depth", short: "Tech Depth", max: 10 },
+  { key: "communication_score" as const, label: "Explanation / Communication", short: "Comm.", max: 10 },
+  { key: "innovation_score" as const, label: "Innovation", short: "Innovation", max: 10 },
+  { key: "impact_score" as const, label: "Impact / Practicality", short: "Impact", max: 10 },
+];
 
 export type CategorySlug = "startup" | "research" | "ai" | "social-impact";
 
@@ -60,6 +94,11 @@ export const STATUS_META: Record<string, { label: string; tone: Tone }> = {
   SENT: { label: "Sent", tone: "success" },
   FAILED: { label: "Failed", tone: "danger" },
   SKIPPED: { label: "Skipped", tone: "muted" },
+  // Phase 2 judging & uploads
+  SUBMITTED: { label: "Submitted", tone: "success" },
+  UPLOADED: { label: "Uploaded", tone: "success" },
+  EXPERT: { label: "Expert", tone: "purple" },
+  GENERAL: { label: "Visitor", tone: "teal" },
 };
 
 export const REVIEW_TYPES = [

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -17,8 +17,8 @@ import { rpc, supabase } from "@/lib/supabase";
 import { passwordSchema } from "@/lib/validation";
 import { errorMessage } from "@/lib/utils";
 
-/** Used for both account activation (/activate) and password reset (/reset-password). */
-export default function SetPasswordPage({ mode }: { mode: "activate" | "reset" }) {
+/** Used for account activation (/activate), password reset (/reset-password), and mandatory first-login change (/change-password). */
+export default function SetPasswordPage({ mode }: { mode: "activate" | "reset" | "first-login" }) {
   const { session, profile, refreshProfile, loading } = useAuth();
   const navigate = useNavigate();
   const [waited, setWaited] = useState(false);
@@ -35,7 +35,7 @@ export default function SetPasswordPage({ mode }: { mode: "activate" | "reset" }
     try {
       if (urlToken) {
         const user = await activateNeonToken(urlToken, password);
-        toast.success(mode === "activate" ? "Account activated! Welcome to Innovate Hub." : "Password updated");
+        toast.success(mode === "activate" ? "Account activated! Welcome to TechManjari." : "Password updated");
         navigate(user.role ? ROLE_HOME[user.role] : "/", { replace: true });
         return;
       }
@@ -43,7 +43,13 @@ export default function SetPasswordPage({ mode }: { mode: "activate" | "reset" }
       if (error) throw error;
       await rpc("mark_account_activated");
       await refreshProfile();
-      toast.success(mode === "activate" ? "Account activated! Welcome to Innovate Hub." : "Password updated");
+      toast.success(
+        mode === "activate"
+          ? "Account activated! Welcome to TechManjari."
+          : mode === "first-login"
+            ? "Password updated! Redirecting to your portal…"
+            : "Password updated",
+      );
       const { data } = await supabase.from("users").select("roles(name)").eq("id", session!.user.id).maybeSingle();
       const role = (data as unknown as { roles: { name: keyof typeof ROLE_HOME } } | null)?.roles?.name;
       navigate(role ? ROLE_HOME[role] : "/", { replace: true });
@@ -52,7 +58,17 @@ export default function SetPasswordPage({ mode }: { mode: "activate" | "reset" }
     }
   });
 
+  if (mode === "first-login" && !loading && !session) {
+    return <Navigate to="/login" replace />;
+  }
+
   if (!urlToken && (loading || (!session && !waited && !linkError))) return <LoadingScreen label="Verifying your secure link…" />;
+
+  const title = mode === "activate"
+    ? "Activate your account"
+    : mode === "first-login"
+      ? "Change your temporary password"
+      : "Set a new password";
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background p-6">
@@ -73,9 +89,10 @@ export default function SetPasswordPage({ mode }: { mode: "activate" | "reset" }
             <span className="mt-8 flex h-12 w-12 items-center justify-center rounded-xl bg-teal-50 text-teal-600">
               {mode === "activate" ? <ShieldCheck className="h-6 w-6" /> : <KeyRound className="h-6 w-6" />}
             </span>
-            <h1 className="mt-4 text-2xl font-bold text-navy">{mode === "activate" ? "Activate your account" : "Set a new password"}</h1>
+            <h1 className="mt-4 text-2xl font-bold text-navy">{title}</h1>
             <p className="mt-1 text-sm text-slate-500">
-              {profile ? <>Signed in as <b>{profile.email}</b>. </> : null}Choose a strong password you haven't used elsewhere.
+              {profile ? <>Signed in as <b>{profile.email}</b>. </> : null}
+              {mode === "first-login" ? "For security, you must set a personal password before entering your portal." : "Choose a strong password you haven't used elsewhere."}
             </p>
             <form onSubmit={onSubmit} className="mt-6 space-y-4" noValidate>
               <div>

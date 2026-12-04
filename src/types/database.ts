@@ -1,4 +1,12 @@
-export type RoleName = "tpo" | "team_leader" | "mentor";
+export type RoleName = "tpo" | "team_leader" | "mentor" | "judge";
+
+export type EditionYear = 2026 | 2027 | 2028;
+
+export interface Edition {
+  year: EditionYear;
+  name: string;
+  is_default: boolean;
+}
 
 export interface AppUser {
   id: string;
@@ -6,6 +14,7 @@ export interface AppUser {
   full_name: string;
   phone: string | null;
   is_active: boolean;
+  must_change_password?: boolean;
   activated_at: string | null;
   created_at: string;
   role: RoleName;
@@ -82,8 +91,31 @@ export type ProjectStatus =
   | "FINAL_APPROVED"
   | "REJECTED";
 
+export interface Slot {
+  id: string;
+  edition_year: EditionYear;
+  category_id: number;
+  slot_number: number;
+  code: string;
+  capacity: number;
+}
+
+export interface SlotPosition {
+  id: string;
+  edition_year: EditionYear;
+  slot_id: string;
+  position_number: number;
+  team_id: string;
+  assigned_by: string | null;
+  assigned_at: string;
+  slot_code?: string;
+  location_code?: string;
+  slot?: Slot;
+}
+
 export interface Team {
   id: string;
+  edition_year: EditionYear;
   registration_id: string;
   name: string;
   project_id: string;
@@ -99,6 +131,7 @@ export interface Team {
   project?: ProjectIdea;
   members?: TeamMember[];
   assignments?: MentorAssignment[];
+  slot_position?: SlotPosition | null;
 }
 
 export interface MemberRequest {
@@ -171,4 +204,91 @@ export interface AppNotification {
   link: string | null;
   is_read: boolean;
   created_at: string;
+}
+
+export interface DailyUpload {
+  id: string;
+  edition_year: EditionYear;
+  team_id: string;
+  mentor_id: string | null;
+  day_number: 1 | 2 | 3 | 4;
+  image_data: string;
+  caption: string | null;
+  uploaded_by: string | null;
+  created_at: string;
+  team_name?: string;
+  registration_id?: string;
+  category_id?: number;
+  location_code?: string | null;
+  slot_code?: string | null;
+  mentor_name?: string | null;
+}
+
+export type VisitorType = "EXPERT" | "GENERAL";
+export type ExpertSubtype = "TECHNICAL" | "SCHOOL";
+
+export interface Visitor {
+  id: string;
+  edition_year: EditionYear;
+  visitor_code: string;
+  visitor_type: VisitorType;
+  expert_subtype: ExpertSubtype | null;
+  full_name: string;
+  organization: string | null;
+  student_count: number | null;
+  email: string | null;
+  mobile: string;
+  created_at: string;
+}
+
+export interface JudgeAllocation {
+  id: string;
+  edition_year: EditionYear;
+  judge_id: string;
+  allocation_type: "SLOT" | "TEAM";
+  slot_id: string | null;
+  team_id: string | null;
+  slot_code?: string | null;
+  team_name?: string | null;
+  created_at: string;
+}
+
+export interface JudgeProfile {
+  id: string;
+  user_id: string;
+  edition_year: EditionYear;
+  full_name: string;
+  email: string;
+  phone: string | null;
+  organization: string | null;
+  designation: string | null;
+  category_id: number;
+  is_active: boolean;
+  must_change_password?: boolean;
+  created_at: string;
+  allocations?: JudgeAllocation[];
+  assigned_team_count?: number;
+  scored_team_count?: number;
+}
+
+export interface Score {
+  id: string;
+  edition_year: EditionYear;
+  judge_id: string;
+  team_id: string;
+  looks_score: number;
+  technical_score: number;
+  communication_score: number;
+  innovation_score: number;
+  impact_score: number;
+  total_score: number;
+  remarks: string | null;
+  status: "DRAFT" | "SUBMITTED";
+  is_locked: boolean;
+  submitted_at: string | null;
+  unlocked_at: string | null;
+  updated_at: string;
+  judge_name?: string;
+  team_name?: string;
+  location_code?: string | null;
 }

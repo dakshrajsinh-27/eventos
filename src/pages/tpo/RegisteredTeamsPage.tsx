@@ -5,8 +5,9 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Select } from "@/components/ui/input";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { EmptyState, ErrorState, FilterChips, PageHeader, Pagination, SearchInput, SortTH, StatusBadge, TableSkeleton } from "@/components/common/misc";
+import { EmptyState, ErrorState, FilterChips, LocationBadge, PageHeader, Pagination, SearchInput, SortTH, StatusBadge, TableSkeleton } from "@/components/common/misc";
 import { ConfirmDialog, type ConfirmOptions } from "@/components/common/ConfirmDialog";
+import { useEdition } from "@/contexts/EditionContext";
 import { CATEGORIES } from "@/lib/constants";
 import { fetchTeams, leaderOf } from "@/lib/queries";
 import { flushEmails, rpc } from "@/lib/supabase";
@@ -38,7 +39,8 @@ export default function RegisteredTeamsPage() {
   const status = (params.get("status") as StatusFilter) || "ALL";
   const [cat, setCat] = useState("all");
   const [confirm, setConfirm] = useState<ConfirmOptions | null>(null);
-  const q = useQuery(fetchTeams);
+  const { edition } = useEdition();
+  const q = useQuery(() => fetchTeams(edition), [edition]);
 
   const filter = useMemo(() => (t: Team) => (status === "ALL" || t.registration_status === status) && (cat === "all" || t.project?.category_id === Number(cat)), [status, cat]);
   const t = useTable(q.data, {
@@ -84,7 +86,7 @@ export default function RegisteredTeamsPage() {
                   const a = registrationActions(team, setConfirm, () => void q.reload());
                   return (
                     <TR key={team.id}>
-                      <TD><Link to={`/tpo/teams/${team.id}`} className="font-semibold text-slate-900 hover:text-royal">{team.name}</Link><p className="font-mono text-[11px] text-slate-400">{team.registration_id}</p></TD>
+                      <TD><Link to={`/tpo/teams/${team.id}`} className="font-semibold text-slate-900 hover:text-royal">{team.name}</Link><div className="mt-0.5 flex items-center gap-1.5"><span className="font-mono text-[11px] text-slate-400">{team.registration_id}</span><LocationBadge location={team.slot_position?.location_code} /></div></TD>
                       <TD className="max-w-[220px]"><p className="line-clamp-2">{team.project?.title}</p></TD>
                       <TD className="whitespace-nowrap">{l?.full_name}</TD>
                       <TD>{team.members?.length}/{team.max_members}</TD>

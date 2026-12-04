@@ -4,7 +4,7 @@ import { ArrowRight, FolderKanban, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { CardGridSkeleton, CategoryBadge, EmptyState, ErrorState, FilterChips, PageHeader, Pagination, SearchInput, StatusBadge } from "@/components/common/misc";
+import { CardGridSkeleton, CategoryBadge, EmptyState, ErrorState, FilterChips, LocationBadge, PageHeader, Pagination, SearchInput, StatusBadge } from "@/components/common/misc";
 import { fetchTeams, leaderOf } from "@/lib/queries";
 import { useQuery } from "@/hooks/useQuery";
 import { useTable } from "@/hooks/useTable";
@@ -46,9 +46,9 @@ export default function AssignedProjectsPage({ mode }: { mode: "projects" | "tea
                   <p className="mt-2 line-clamp-2 text-xs text-teal-700"><b>Uniqueness:</b> {team.project?.uniqueness}</p>
                   <dl className="mt-4 grid grid-cols-2 gap-2 rounded-lg bg-slate-50 p-3 text-xs">
                     <div><dt className="text-slate-400">Team</dt><dd className="font-semibold text-slate-700">{team.name}</dd></div>
+                    <div><dt className="text-slate-400">Venue Slot</dt><dd><LocationBadge location={team.slot_position?.location_code} /></dd></div>
                     <div><dt className="text-slate-400">Leader</dt><dd className="font-semibold text-slate-700">{l?.full_name}</dd></div>
                     <div><dt className="text-slate-400">Members</dt><dd className="font-semibold text-slate-700">{team.members?.length}</dd></div>
-                    <div><dt className="text-slate-400">Registration</dt><dd className="font-mono font-semibold text-slate-700">{team.registration_id}</dd></div>
                   </dl>
                   <Button asChild className="mt-4"><Link to={`/mentor/projects/${team.id}`}>Open project <ArrowRight /></Link></Button>
                 </Card>
@@ -66,7 +66,7 @@ export default function AssignedProjectsPage({ mode }: { mode: "projects" | "tea
                 const l = leaderOf(team)?.student;
                 return (
                   <TR key={team.id}>
-                    <TD><p className="font-semibold text-slate-900">{team.name}</p><p className="font-mono text-[11px] text-slate-400">{team.registration_id}</p></TD>
+                    <TD><p className="font-semibold text-slate-900">{team.name}</p><div className="mt-0.5 flex items-center gap-1.5"><span className="font-mono text-[11px] text-slate-400">{team.registration_id}</span><LocationBadge location={team.slot_position?.location_code} /></div></TD>
                     <TD>{l?.full_name}</TD>
                     <TD><p>{l?.email}</p><p className="text-xs text-slate-500">{l?.contact_number}</p></TD>
                     <TD>{team.members?.map((m) => m.student.full_name).join(", ")}</TD>

@@ -4,59 +4,80 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
-import { ArrowLeft, Database, Eye, EyeOff, GraduationCap, LogIn, RotateCcw, ShieldCheck, Sparkles, Users } from "lucide-react";
+import { ArrowLeft, Award, Database, Eye, EyeOff, GraduationCap, LogIn, RotateCcw, ShieldCheck, Sparkles, Users } from "lucide-react";
 import { Logo } from "@/components/common/Logo";
 import { FieldError } from "@/components/common/misc";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ROLE_HOME, useAuth } from "@/contexts/AuthContext";
+import { ROLE_HOME, ROLE_LABEL, useAuth } from "@/contexts/AuthContext";
 import { LOCAL_DEFAULT_PASSWORD, LOCAL_DEMO_ACCOUNTS, resetLocalDemoData } from "@/lib/localBackend";
 import { getBackendStatus, isSupabaseConfigured, supabase, type BackendMode } from "@/lib/supabase";
 import { errorMessage } from "@/lib/utils";
 import type { RoleName } from "@/types/database";
 
-const CONFIG: Record<RoleName, { title: string; subtitle: string; icon: typeof Users; side: string; points: string[] }> = {
+const CONFIG: Record<RoleName | "shared", { title: string; subtitle: string; icon: typeof Users; side: string; points: string[] }> = {
+  shared: {
+    title: "TechManjari Portal Login",
+    subtitle: "Sign in as TPO, Team Participant, Mentor, or Judge — we'll take you straight to your portal.",
+    icon: ShieldCheck,
+    side: "One login for TechManjari: TPO, Teams, Mentors & Judges.",
+    points: ["TPO Admin & Marksheet", "Participant Team Portal", "Faculty Mentor Portal", "Judge Scoring Portal"],
+  },
   tpo: {
     title: "TPO Admin Login", subtitle: "Sign in with your authorized TPO email.", icon: ShieldCheck,
-    side: "Manage ideas, teams, mentors and final project approvals.",
-    points: ["Publish project ideas", "Approve team registrations", "Assign mentors", "Grant final approval"],
+    side: "Manage ideas, teams, floor plan, mentors, judges & marksheet.",
+    points: ["Publish project ideas", "Allocate venue slots", "Manage judges & marksheet", "Grant final approval"],
   },
   team_leader: {
     title: "Team Portal Login", subtitle: "Team leaders sign in after activating their account.", icon: Users,
-    side: "Track your registration, mentor feedback and review schedule.",
-    points: ["View mentor suggestions", "See upcoming reviews", "Manage team members", "Track approval status"],
+    side: "Track your registration, venue location, daily uploads & reviews.",
+    points: ["View assigned venue slot", "Upload Day 1–4 progress", "See upcoming reviews", "Manage team members"],
   },
   mentor: {
     title: "Mentor Portal Login", subtitle: "Use your official email and activated account.", icon: GraduationCap,
-    side: "Guide your assigned teams from proposal to acceptance.",
-    points: ["Review assigned projects", "Share suggestions", "Schedule reviews", "Accept projects"],
+    side: "Guide your assigned teams from proposal to showcase.",
+    points: ["Review assigned projects", "View Day 1–4 uploads", "Schedule reviews", "Accept projects"],
+  },
+  judge: {
+    title: "Judge Portal Login", subtitle: "Sign in with the credentials sent by the TPO.", icon: Award,
+    side: "Evaluate your allocated slots and score projects out of 50.",
+    points: ["View teams by slot", "Score across 5 criteria", "Save draft or submit", "Track judging progress"],
   },
 };
 
 const schema = z.object({ email: z.string().trim().email("Enter a valid email"), password: z.string().min(1, "Password is required") });
 
-export default function PortalLoginPage({ role }: { role: RoleName }) {
-  const cfg = CONFIG[role];
+export default function PortalLoginPage({ role }: { role?: RoleName }) {
+  const cfg = CONFIG[role ?? "shared"];
   const { signIn, profile, loading } = useAuth();
   const navigate = useNavigate();
   const from = (useLocation().state as { from?: string } | null)?.from;
   const [show, setShow] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
+  const [demoTab, setDemoTab] = useState<RoleName>(role ?? "tpo");
   const [backendMode, setBackendMode] = useState<BackendMode>(isSupabaseConfigured ? "supabase" : "local");
   useEffect(() => {
     void getBackendStatus().then((s) => setBackendMode(s.mode));
   }, []);
   const { register, handleSubmit, setValue, formState: { errors, isSubmitting } } = useForm<z.infer<typeof schema>>({ resolver: zodResolver(schema) });
 
-  if (!loading && profile?.role === role) return <Navigate to={from ?? ROLE_HOME[role]} replace />;
+  if (!loading && profile && (!role || profile.role === role)) {
+    if (profile.must_change_password) return <Navigate to="/change-password" replace />;
+    const target = from && from.startsWith(ROLE_HOME[profile.role]) ? from : ROLE_HOME[profile.role];
+    return <Navigate to={target} replace />;
+  }
 
   const doSignIn = async (email: string, password: string) => {
     try {
       const p = await signIn(email, password, role);
-      toast.success(`Welcome back, ${p.full_name.split(" ")[0]}!`);
-      navigate(from && from.startsWith(ROLE_HOME[role]) ? from : ROLE_HOME[role], { replace: true });
+      toast.success(`Welcome back, ${p.full_name.split(" ")[0]}! (${ROLE_LABEL[p.role]})`);
+      if (p.must_change_password) {
+        navigate("/change-password", { replace: true });
+        return;
+      }
+      navigate(from && from.startsWith(ROLE_HOME[p.role]) ? from : ROLE_HOME[p.role], { replace: true });
     } catch (e) {
       toast.error(errorMessage(e));
     }
@@ -67,7 +88,7 @@ export default function PortalLoginPage({ role }: { role: RoleName }) {
   return (
     <div className="grid min-h-screen lg:grid-cols-2">
       <div className="hero-grid relative hidden flex-col justify-between bg-navy p-12 text-white lg:flex">
-        <Logo light subtitle="Innovation Management Platform" />
+        <Logo light subtitle="TechManjari · Innovation Platform" />
         <div>
           <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/10"><cfg.icon className="h-7 w-7 text-teal" /></span>
           <h2 className="mt-6 text-3xl font-extrabold leading-tight">{cfg.side}</h2>
@@ -75,7 +96,7 @@ export default function PortalLoginPage({ role }: { role: RoleName }) {
             {cfg.points.map((p) => <li key={p} className="flex items-center gap-2"><span className="h-1.5 w-1.5 rounded-full bg-teal" />{p}</li>)}
           </ul>
         </div>
-        <p className="text-xs text-slate-500">Protected by role-based access control and row level security.</p>
+        <p className="text-xs text-slate-500">Protected by role-based access control. Visitors do not need to log in.</p>
       </div>
 
       <div className="flex flex-col justify-center px-6 py-12 sm:px-12">
@@ -106,11 +127,25 @@ export default function PortalLoginPage({ role }: { role: RoleName }) {
                   <RotateCcw className="h-3 w-3" /> Reset data
                 </button>
               </div>
-              <p className="mt-1 text-slate-600">
+              {!role && (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {(["tpo", "team_leader", "mentor", "judge"] as RoleName[]).map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => setDemoTab(r)}
+                      className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${demoTab === r ? "bg-navy text-white" : "bg-white text-slate-600 hover:bg-slate-100"}`}
+                    >
+                      {ROLE_LABEL[r]}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <p className="mt-2 text-slate-600">
                 Click a demo account to sign in immediately (default password: <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">{LOCAL_DEFAULT_PASSWORD}</code>).
               </p>
-              <div className="mt-2.5 space-y-1.5">
-                {LOCAL_DEMO_ACCOUNTS[role].map((acc) => (
+              <div className="mt-2 space-y-1.5">
+                {LOCAL_DEMO_ACCOUNTS[role ?? demoTab].map((acc) => (
                   <button
                     key={acc.email}
                     type="button"
@@ -132,7 +167,7 @@ export default function PortalLoginPage({ role }: { role: RoleName }) {
             </div>
           )}
 
-          <form onSubmit={onSubmit} className="mt-8 space-y-5" noValidate>
+          <form onSubmit={onSubmit} className="mt-6 space-y-5" noValidate>
             <div>
               <Label htmlFor="email">Email</Label>
               <Input id="email" type="email" autoComplete="email" {...register("email")} aria-invalid={!!errors.email} className="mt-1.5" placeholder="you@college.edu" />
@@ -154,14 +189,15 @@ export default function PortalLoginPage({ role }: { role: RoleName }) {
             <Button type="submit" className="w-full" size="lg" loading={isSubmitting}><LogIn /> Sign in</Button>
           </form>
 
-          {role === "team_leader" && (
-            <p className="mt-6 text-center text-sm text-slate-500">New team? <Link to="/register" className="font-semibold text-royal hover:underline">Register your team</Link></p>
-          )}
-          <div className="mt-8 flex justify-center gap-4 border-t pt-6 text-xs text-slate-500">
-            {role !== "team_leader" && <Link to="/team/login" className="hover:text-navy">Team login</Link>}
-            {role !== "mentor" && <Link to="/mentor/login" className="hover:text-navy">Mentor login</Link>}
-            {role !== "tpo" && <Link to="/tpo/login" className="hover:text-navy">TPO login</Link>}
+          <div className="mt-6 flex flex-wrap justify-between gap-2 text-xs text-slate-500">
+            <span>New team? <Link to="/register" className="font-semibold text-royal hover:underline">Register team</Link></span>
+            <span>Visiting? <Link to="/visitor-register" className="font-semibold text-teal-600 hover:underline">Visitor pass</Link></span>
           </div>
+          {role && (
+            <div className="mt-6 border-t pt-4 text-center text-xs text-slate-500">
+              <Link to="/login" className="font-medium text-royal hover:underline">Use shared TechManjari login</Link>
+            </div>
+          )}
         </div>
       </div>
       <ForgotPasswordDialog open={forgotOpen} onOpenChange={setForgotOpen} />

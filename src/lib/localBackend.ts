@@ -1,8 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { Session, User } from "@supabase/supabase-js";
-import { CATEGORIES } from "@/lib/constants";
+import { CATEGORIES, DEFAULT_EDITION, EDITIONS, SLOT_PREFIX_BY_CATEGORY, formatLocationCode } from "@/lib/constants";
 import type {
   AppNotification,
+  DailyUpload,
+  EditionYear,
+  JudgeAllocation,
+  JudgeProfile,
   MentorAssignment,
   MentorProfile,
   MemberRequest,
@@ -11,13 +15,17 @@ import type {
   ProjectReview,
   ReviewSchedule,
   RoleName,
+  Score,
+  Slot,
+  SlotPosition,
   StudentProfile,
   Suggestion,
   Team,
   TeamMember,
+  Visitor,
 } from "@/types/database";
 
-const DB_KEY = "innovate_hub_local_db_v1";
+const DB_KEY = "innovate_hub_local_db_v2";
 const SESSION_KEY = "innovate_hub_local_session_v1";
 export const LOCAL_DEFAULT_PASSWORD = "ChangeMe@2026";
 
@@ -30,9 +38,13 @@ export const LOCAL_DEMO_ACCOUNTS: Record<RoleName, { label: string; email: strin
     { label: "Prof. Rahul Iyer", email: "rahul.iyer@innovatehub.edu", password: LOCAL_DEFAULT_PASSWORD, hint: "Accepted Pathfinders" },
   ],
   team_leader: [
-    { label: "Aarav Shah (Code Crusaders)", email: "aarav.shah@innovatehub.edu", password: LOCAL_DEFAULT_PASSWORD, hint: "Modifications requested · 5/5 members" },
-    { label: "Zoya Khan (Pathfinders)", email: "zoya.khan@innovatehub.edu", password: LOCAL_DEFAULT_PASSWORD, hint: "Pending TPO approval" },
-    { label: "Harsh Bhatt (Waste Warriors)", email: "harsh.bhatt@innovatehub.edu", password: LOCAL_DEFAULT_PASSWORD, hint: "Final approved" },
+    { label: "Aarav Shah (Code Crusaders)", email: "aarav.shah@innovatehub.edu", password: LOCAL_DEFAULT_PASSWORD, hint: "AI-1/01 · Modifications requested" },
+    { label: "Zoya Khan (Pathfinders)", email: "zoya.khan@innovatehub.edu", password: LOCAL_DEFAULT_PASSWORD, hint: "SI-1/01 · Pending TPO approval" },
+    { label: "Harsh Bhatt (Waste Warriors)", email: "harsh.bhatt@innovatehub.edu", password: LOCAL_DEFAULT_PASSWORD, hint: "ST-1/01 · Final approved" },
+  ],
+  judge: [
+    { label: "Dr. Sameer Kulkarni", email: "judge.ai@innovatehub.edu", password: LOCAL_DEFAULT_PASSWORD, hint: "AI Judge · Slots AI-1 & AI-2" },
+    { label: "Ms. Ritu Deshmukh", email: "judge.startup@innovatehub.edu", password: LOCAL_DEFAULT_PASSWORD, hint: "Startup Judge · Slot ST-1" },
   ],
 };
 
@@ -42,8 +54,9 @@ interface StoredUser {
   password: string;
   full_name: string;
   phone: string | null;
-  role_id: 1 | 2 | 3;
+  role_id: 1 | 2 | 3 | 4;
   is_active: boolean;
+  must_change_password?: boolean;
   activated_at: string | null;
   created_at: string;
 }
@@ -64,7 +77,7 @@ interface StoredNotification extends AppNotification {
   user_id: string;
 }
 
-interface StoredTeam extends Omit<Team, "project" | "members" | "assignments"> {}
+interface StoredTeam extends Omit<Team, "project" | "members" | "assignments" | "slot_position"> {}
 interface StoredTeamMember extends Omit<TeamMember, "student"> {}
 interface StoredMentorAssignment extends Omit<MentorAssignment, "mentor"> {}
 interface StoredMentorProfile extends MentorProfile {
@@ -73,6 +86,7 @@ interface StoredMentorProfile extends MentorProfile {
 
 interface LocalDB {
   nextRegSeq: number;
+  nextVisitorSeq: number;
   users: StoredUser[];
   project_ideas: ProjectIdea[];
   student_profiles: StudentProfile[];
@@ -87,9 +101,26 @@ interface LocalDB {
   project_approvals: ProjectApproval[];
   notifications: StoredNotification[];
   email_logs: StoredEmailLog[];
+  slots: Slot[];
+  slot_positions: SlotPosition[];
+  daily_uploads: DailyUpload[];
+  visitors: Visitor[];
+  judges: JudgeProfile[];
+  judge_allocations: JudgeAllocation[];
+  scores: Score[];
 }
 
-const ROLE_BY_ID: Record<1 | 2 | 3, RoleName> = { 1: "tpo", 2: "team_leader", 3: "mentor" };
+const ROLE_BY_ID: Record<1 | 2 | 3 | 4, RoleName> = { 1: "tpo", 2: "team_leader", 3: "mentor", 4: "judge" };
+
+function parseEdition(v: unknown): EditionYear {
+  const n = Number(v);
+  return n === 2026 || n === 2027 || n === 2028 ? n : DEFAULT_EDITION;
+}
+
+function makeSampleThumb(label: string, color: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="${color}"/><rect x="16" y="16" width="288" height="168" rx="12" fill="rgba(255,255,255,0.14)"/><text x="160" y="96" font-family="sans-serif" font-size="18" font-weight="bold" fill="#fff" text-anchor="middle">${label}</text><text x="160" y="124" font-family="sans-serif" font-size="12" fill="rgba(255,255,255,0.85)" text-anchor="middle">TechManjari 2027 Progress</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
 
 const uid = () =>
   typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -247,7 +278,8 @@ function createSeedDB(): LocalDB {
   const teams: StoredTeam[] = [
     {
       id: "50000000-0000-4000-8000-000000000001",
-      registration_id: "IH-2026-01001",
+      edition_year: 2027,
+      registration_id: "IH-2027-01001",
       name: "Green Pixels",
       project_id: "20000000-0000-4000-8000-000000000004",
       leader_user_id: l1UserId,
@@ -262,7 +294,8 @@ function createSeedDB(): LocalDB {
     },
     {
       id: "50000000-0000-4000-8000-000000000002",
-      registration_id: "IH-2026-01002",
+      edition_year: 2027,
+      registration_id: "IH-2027-01002",
       name: "Code Crusaders",
       project_id: "20000000-0000-4000-8000-000000000007",
       leader_user_id: l2UserId,
@@ -277,7 +310,8 @@ function createSeedDB(): LocalDB {
     },
     {
       id: "50000000-0000-4000-8000-000000000003",
-      registration_id: "IH-2026-01003",
+      edition_year: 2027,
+      registration_id: "IH-2027-01003",
       name: "Pathfinders",
       project_id: "20000000-0000-4000-8000-000000000010",
       leader_user_id: l3UserId,
@@ -292,7 +326,8 @@ function createSeedDB(): LocalDB {
     },
     {
       id: "50000000-0000-4000-8000-000000000004",
-      registration_id: "IH-2026-01004",
+      edition_year: 2027,
+      registration_id: "IH-2027-01004",
       name: "Waste Warriors",
       project_id: "20000000-0000-4000-8000-000000000001",
       leader_user_id: l4UserId,
@@ -438,8 +473,198 @@ function createSeedDB(): LocalDB {
     { id: uid(), to_email: "aarav.shah@innovatehub.edu", subject: "Review Scheduled – Code Crusaders", template: "review_scheduled", status: "SENT", error: null, attempts: 1, created_at: daysAgo(6), sent_at: daysAgo(6) },
   ];
 
+  // Phase 2: Generate 32 slots per edition (2026, 2027, 2028)
+  const slots: Slot[] = [];
+  for (const ed of EDITIONS) {
+    for (const catId of [3, 1, 4, 2]) {
+      const prefix = SLOT_PREFIX_BY_CATEGORY[catId];
+      for (let num = 1; num <= 8; num++) {
+        slots.push({
+          id: `80000000-${ed}-4000-800${catId}-00000000000${num}`,
+          edition_year: ed,
+          category_id: catId,
+          slot_number: num,
+          code: `${prefix}-${num}`,
+          capacity: 10,
+        });
+      }
+    }
+  }
+  const findSlot = (ed: EditionYear, code: string) => slots.find((s) => s.edition_year === ed && s.code === code)!;
+
+  // Phase 2: Add 20 more teams for 2027 (total = 24 teams, including AI-1 full at 10/10)
+  const slot_positions: SlotPosition[] = [
+    { id: uid(), edition_year: 2027, slot_id: findSlot(2027, "AI-1").id, position_number: 1, team_id: teams[1].id, assigned_by: tpoId, assigned_at: daysAgo(10) },
+    { id: uid(), edition_year: 2027, slot_id: findSlot(2027, "ST-1").id, position_number: 1, team_id: teams[3].id, assigned_by: tpoId, assigned_at: daysAgo(10) },
+    { id: uid(), edition_year: 2027, slot_id: findSlot(2027, "SI-1").id, position_number: 1, team_id: teams[2].id, assigned_by: tpoId, assigned_at: daysAgo(10) },
+    { id: uid(), edition_year: 2027, slot_id: findSlot(2027, "RS-1").id, position_number: 1, team_id: teams[0].id, assigned_by: tpoId, assigned_at: daysAgo(2) },
+  ];
+
+  const extraSpecs: [number, string, string, string, string | null, number | null][] = [
+    [3, "Neural Ninjas", "Vikram Desai", "Computer Engineering", "AI-1", 2],
+    [3, "Visionary Bots", "Ananya Kulkarni", "Computer Engineering", "AI-1", 3],
+    [3, "DeepMind Builders", "Rohan Parmar", "Information Technology", "AI-1", 4],
+    [3, "Tensor Titans", "Priya Jadeja", "Computer Science", "AI-1", 5],
+    [3, "Prompt Pioneers", "Siddharth Joshi", "Computer Engineering", "AI-1", 6],
+    [3, "EdgeAI Spark", "Kavya Trivedi", "Electronics & Communication", "AI-1", 7],
+    [3, "AgriSense AI", "Manan Gohil", "Information Technology", "AI-1", 8],
+    [3, "MedScan Labs", "Diya Rathod", "Computer Science", "AI-1", 9],
+    [3, "VoiceBridge AI", "Yash Chauhan", "Computer Engineering", "AI-1", 10],
+    [3, "Sentinels AI", "Neha Solanki", "Information Technology", "AI-2", 1],
+    [3, "AutoGrade ML", "Kunal Dave", "Computer Science", "AI-2", 2],
+    [1, "FinFlow Campus", "Tanvi Mehta", "Management", "ST-1", 2],
+    [1, "SkillSwap Hub", "Aditya Bhatt", "Information Technology", "ST-1", 3],
+    [1, "LocalKart D2C", "Nandini Vyas", "Management", "ST-1", 4],
+    [4, "EduSign Connect", "Aryan Patel", "Computer Engineering", "SI-1", 2],
+    [4, "CleanWater Mesh", "Shruti Pandya", "Civil Engineering", "SI-1", 3],
+    [2, "NanoFilter Lab", "Devanshi Shah", "Mechanical Engineering", "RS-1", 2],
+    [2, "SolarTrack Research", "Jayesh Parmar", "Electrical Engineering", "RS-1", 3],
+    [1, "CampusPrint Express", "Maitri Shukla", "Information Technology", null, null],
+    [4, "SafeRoute Women", "Hinal Barot", "Computer Science", null, null],
+  ];
+
+  let seq = 1005;
+  extraSpecs.forEach(([catId, teamName, leaderName, dept, slotCode, posNum], i) => {
+    const uId = `10000000-0000-4000-8000-0000000003${String(i + 1).padStart(2, "0")}`;
+    const tId = `50000000-0000-4000-8000-0000000001${String(i + 1).padStart(2, "0")}`;
+    const sId = `40000000-0000-4000-8000-0000000001${String(i + 1).padStart(2, "0")}`;
+    const email = `${leaderName.toLowerCase().replace(/\s+/g, ".")}@innovatehub.edu`;
+    const enr = `230123107${String(100 + i)}`;
+    const catIdeas = project_ideas.filter((p) => p.category_id === catId && p.status === "PUBLISHED");
+    const chosenIdea = catIdeas[i % catIdeas.length] ?? project_ideas[0];
+
+    users.push({
+      id: uId,
+      email,
+      password: LOCAL_DEFAULT_PASSWORD,
+      full_name: leaderName,
+      phone: `982510${String(1000 + i)}`,
+      role_id: 2,
+      is_active: true,
+      activated_at: daysAgo(15),
+      created_at: daysAgo(15),
+    });
+
+    student_profiles.push(
+      makeStudent(sId, leaderName, email, enr, uId, { branch: dept, department: dept, semester: 6 }),
+    );
+
+    teams.push({
+      id: tId,
+      edition_year: 2027,
+      registration_id: `IH-2027-0${seq++}`,
+      name: teamName,
+      project_id: chosenIdea.id,
+      leader_user_id: uId,
+      max_members: 5,
+      registration_status: "APPROVED",
+      registration_note: null,
+      project_status: i % 3 === 0 ? "FINAL_APPROVED" : "UNDER_REVIEW",
+      submitted_at: daysAgo(15 - (i % 10)),
+      reviewed_at: daysAgo(10),
+      final_decided_at: i % 3 === 0 ? daysAgo(4) : null,
+      updated_at: daysAgo(3),
+    });
+
+    team_members.push({ id: uid(), team_id: tId, student_id: sId, is_leader: true, joined_at: daysAgo(15) });
+    mentor_assignments.push({
+      id: uid(),
+      team_id: tId,
+      mentor_id: mentor_profiles[i % mentor_profiles.length].id,
+      status: "ACTIVE",
+      assigned_at: daysAgo(9),
+    });
+
+    if (slotCode && posNum) {
+      slot_positions.push({
+        id: uid(),
+        edition_year: 2027,
+        slot_id: findSlot(2027, slotCode).id,
+        position_number: posNum,
+        team_id: tId,
+        assigned_by: tpoId,
+        assigned_at: daysAgo(8),
+      });
+    }
+  });
+
+  // Phase 2: Seed 2 Judges + Allocations + Sample Scores
+  const j1UserId = "10000000-0000-4000-8000-000000000401";
+  const j2UserId = "10000000-0000-4000-8000-000000000402";
+  users.push(
+    { id: j1UserId, email: "judge.ai@innovatehub.edu", password: LOCAL_DEFAULT_PASSWORD, full_name: "Dr. Sameer Kulkarni", phone: "9898011101", role_id: 4, is_active: true, must_change_password: false, activated_at: daysAgo(10), created_at: daysAgo(10) },
+    { id: j2UserId, email: "judge.startup@innovatehub.edu", password: LOCAL_DEFAULT_PASSWORD, full_name: "Ms. Ritu Deshmukh", phone: "9898011102", role_id: 4, is_active: true, must_change_password: false, activated_at: daysAgo(10), created_at: daysAgo(10) },
+  );
+
+  const judges: JudgeProfile[] = [
+    { id: "90000000-0000-4000-8000-000000000001", user_id: j1UserId, edition_year: 2027, full_name: "Dr. Sameer Kulkarni", email: "judge.ai@innovatehub.edu", phone: "9898011101", organization: "TCS Research", designation: "Principal AI Scientist", category_id: 3, is_active: true, created_at: daysAgo(10) },
+    { id: "90000000-0000-4000-8000-000000000002", user_id: j2UserId, edition_year: 2027, full_name: "Ms. Ritu Deshmukh", email: "judge.startup@innovatehub.edu", phone: "9898011102", organization: "iCreate Gujarat", designation: "Venture Partner", category_id: 1, is_active: true, created_at: daysAgo(10) },
+  ];
+
+  const judge_allocations: JudgeAllocation[] = [
+    { id: uid(), edition_year: 2027, judge_id: judges[0].id, allocation_type: "SLOT", slot_id: findSlot(2027, "AI-1").id, team_id: null, created_at: daysAgo(9) },
+    { id: uid(), edition_year: 2027, judge_id: judges[0].id, allocation_type: "SLOT", slot_id: findSlot(2027, "AI-2").id, team_id: null, created_at: daysAgo(9) },
+    { id: uid(), edition_year: 2027, judge_id: judges[1].id, allocation_type: "SLOT", slot_id: findSlot(2027, "ST-1").id, team_id: null, created_at: daysAgo(9) },
+  ];
+
+  const ai1Teams = slot_positions.filter((p) => p.slot_id === findSlot(2027, "AI-1").id).map((p) => p.team_id);
+  const st1Teams = slot_positions.filter((p) => p.slot_id === findSlot(2027, "ST-1").id).map((p) => p.team_id);
+  const scores: Score[] = [
+    ...ai1Teams.slice(0, 6).map((tid, idx) => ({
+      id: uid(),
+      edition_year: 2027 as EditionYear,
+      judge_id: judges[0].id,
+      team_id: tid,
+      looks_score: 8 + (idx % 2),
+      technical_score: 8 + ((idx + 1) % 3),
+      communication_score: 7 + (idx % 3),
+      innovation_score: 8 + (idx % 3),
+      impact_score: 8 + ((idx + 1) % 2),
+      total_score: 39 + (idx % 7),
+      remarks: "Strong technical execution and live demo.",
+      status: "SUBMITTED" as const,
+      is_locked: true,
+      submitted_at: daysAgo(1),
+      unlocked_at: null,
+      updated_at: daysAgo(1),
+    })),
+    ...st1Teams.slice(0, 2).map((tid, idx) => ({
+      id: uid(),
+      edition_year: 2027 as EditionYear,
+      judge_id: judges[1].id,
+      team_id: tid,
+      looks_score: 9,
+      technical_score: 8,
+      communication_score: 9 - idx,
+      innovation_score: 8,
+      impact_score: 9,
+      total_score: 43 - idx,
+      remarks: "Clear market viability and pilot traction.",
+      status: "SUBMITTED" as const,
+      is_locked: true,
+      submitted_at: daysAgo(1),
+      unlocked_at: null,
+      updated_at: daysAgo(1),
+    })),
+  ];
+
+  // Phase 2: Seed 3 Visitors
+  const visitors: Visitor[] = [
+    { id: uid(), edition_year: 2027, visitor_code: "TM27-EXP-1001", visitor_type: "EXPERT", expert_subtype: "TECHNICAL", full_name: "Arvind Patel", organization: "eInfochips (Arrow Electronics)", student_count: null, email: "arvind.patel@example.com", mobile: "9825099001", created_at: daysAgo(2) },
+    { id: uid(), edition_year: 2027, visitor_code: "TM27-EXP-1002", visitor_type: "EXPERT", expert_subtype: "SCHOOL", full_name: "Meenakshi Joshi", organization: "Shree Swaminarayan Gurukul School", student_count: 35, email: "meenakshi.joshi@example.com", mobile: "9825099002", created_at: daysAgo(1) },
+    { id: uid(), edition_year: 2027, visitor_code: "TM27-VIS-1003", visitor_type: "GENERAL", expert_subtype: null, full_name: "Kishan Dave", organization: null, student_count: null, email: null, mobile: "9825099003", created_at: daysAgo(1) },
+  ];
+
+  // Phase 2: Sample Daily Uploads (Days 1-2)
+  const daily_uploads: DailyUpload[] = [
+    { id: uid(), edition_year: 2027, team_id: teams[1].id, mentor_id: mentor_profiles[0].id, day_number: 1, image_data: makeSampleThumb("Code Crusaders · Day 1", "#14213D"), caption: "Booth setup & CNN leaf dataset validation chart", uploaded_by: l2UserId, created_at: daysAgo(2) },
+    { id: uid(), edition_year: 2027, team_id: teams[1].id, mentor_id: mentor_profiles[0].id, day_number: 2, image_data: makeSampleThumb("Code Crusaders · Day 2", "#0D9488"), caption: "Live mobile prototype running offline inference", uploaded_by: l2UserId, created_at: daysAgo(1) },
+    { id: uid(), edition_year: 2027, team_id: teams[3].id, mentor_id: mentor_profiles[2].id, day_number: 1, image_data: makeSampleThumb("Waste Warriors · Day 1", "#2563EB"), caption: "Canteen vendor dashboard demo", uploaded_by: l4UserId, created_at: daysAgo(2) },
+  ];
+
   return {
-    nextRegSeq: 1005,
+    nextRegSeq: seq,
+    nextVisitorSeq: 1004,
     users,
     project_ideas,
     student_profiles,
@@ -454,6 +679,13 @@ function createSeedDB(): LocalDB {
     project_approvals,
     notifications,
     email_logs,
+    slots,
+    slot_positions,
+    daily_uploads,
+    visitors,
+    judges,
+    judge_allocations,
+    scores,
   };
 }
 
@@ -485,7 +717,7 @@ async function ensureReady(): Promise<void> {
         const res = await fetch("/api/local-db");
         if (res.ok) {
           const parsed = (await res.json()) as { db?: LocalDB | null };
-          if (parsed.db) {
+          if (parsed.db && Array.isArray(parsed.db.slots) && parsed.db.slots.length > 0) {
             memoryFallbackDB = parsed.db;
             try { window.localStorage.setItem(DB_KEY, JSON.stringify(parsed.db)); } catch { /* ignore */ }
             return;
@@ -713,11 +945,42 @@ function leaderTeamIds(db: LocalDB, userId: string): Set<string> {
   return new Set(db.teams.filter((t) => t.leader_user_id === userId).map((t) => t.id));
 }
 
+function judgeContextLocal(db: LocalDB, userId: string): { judge: JudgeProfile | null; teamIds: Set<string> } {
+  const judge = db.judges.find((j) => j.user_id === userId && j.is_active) ?? null;
+  if (!judge) return { judge: null, teamIds: new Set() };
+  const teamIds = new Set<string>();
+  const allocs = db.judge_allocations.filter((a) => a.judge_id === judge.id);
+  for (const a of allocs) {
+    if (a.allocation_type === "TEAM" && a.team_id) teamIds.add(a.team_id);
+    if (a.allocation_type === "SLOT" && a.slot_id) {
+      db.slot_positions.filter((p) => p.slot_id === a.slot_id).forEach((p) => teamIds.add(p.team_id));
+    }
+  }
+  return { judge, teamIds };
+}
+
+function hydrateTeamFull(db: LocalDB, row: StoredTeam): Team {
+  const pos = db.slot_positions.find((p) => p.team_id === row.id && p.edition_year === row.edition_year);
+  const slot = pos ? db.slots.find((s) => s.id === pos.slot_id) : undefined;
+  return {
+    ...row,
+    project: db.project_ideas.find((p) => p.id === row.project_id) ?? undefined,
+    members: db.team_members
+      .filter((tm) => tm.team_id === row.id)
+      .map((tm) => ({ ...tm, student: db.student_profiles.find((s) => s.id === tm.student_id)! }))
+      .filter((tm) => Boolean(tm.student)),
+    assignments: db.mentor_assignments
+      .filter((a) => a.team_id === row.id)
+      .map((a) => ({ ...a, mentor: db.mentor_profiles.find((m) => m.id === a.mentor_id) })),
+    slot_position: pos && slot ? { ...pos, slot_code: slot.code, location_code: formatLocationCode(slot.code, pos.position_number), slot } : null,
+  };
+}
+
 function hydrateRow(db: LocalDB, table: string, row: any, selectSpec: string): any {
   const out = { ...row };
   if (table === "users") {
     if (selectSpec.includes("roles(")) {
-      const r = ROLE_BY_ID[row.role_id as 1 | 2 | 3];
+      const r = ROLE_BY_ID[row.role_id as 1 | 2 | 3 | 4];
       out.roles = r ? { name: r } : null;
     }
   } else if (table === "project_ideas") {
@@ -726,6 +989,9 @@ function hydrateRow(db: LocalDB, table: string, row: any, selectSpec: string): a
       out.creator = u ? { full_name: u.full_name } : null;
     }
   } else if (table === "teams") {
+    const pos = db.slot_positions.find((p) => p.team_id === row.id && p.edition_year === row.edition_year);
+    const slot = pos ? db.slots.find((s) => s.id === pos.slot_id) : undefined;
+    out.slot_position = pos && slot ? { ...pos, slot_code: slot.code, location_code: formatLocationCode(slot.code, pos.position_number), slot } : null;
     if (selectSpec.includes("project:project_ideas")) {
       out.project = db.project_ideas.find((p) => p.id === row.project_id) ?? undefined;
     }
@@ -794,11 +1060,46 @@ function scopeRows(db: LocalDB, table: string): any[] {
         const ids = mentorTeamIds(db, user.id);
         return db.teams.filter((t) => ids.has(t.id));
       }
+      if (role === "judge" && user) {
+        const { teamIds } = judgeContextLocal(db, user.id);
+        return db.teams.filter((t) => teamIds.has(t.id));
+      }
       return [];
     case "mentor_profiles":
       return role === "tpo" ? db.mentor_profiles : [];
     case "mentor_assignments":
       return role === "tpo" ? db.mentor_assignments : [];
+    case "visitors":
+      return role === "tpo" ? db.visitors : [];
+    case "judges":
+      if (role === "tpo") return db.judges;
+      if (role === "judge" && user) return db.judges.filter((j) => j.user_id === user.id);
+      return [];
+    case "judge_allocations":
+    case "scores": {
+      if (role === "tpo") return db[table];
+      if (role === "judge" && user) {
+        const { judge } = judgeContextLocal(db, user.id);
+        return judge ? db[table].filter((r: any) => r.judge_id === judge.id) : [];
+      }
+      return [];
+    }
+    case "daily_uploads": {
+      if (role === "tpo") return db.daily_uploads;
+      if (role === "team_leader" && user) {
+        const ids = leaderTeamIds(db, user.id);
+        return db.daily_uploads.filter((d) => ids.has(d.team_id));
+      }
+      if (role === "mentor" && user) {
+        const ids = mentorTeamIds(db, user.id);
+        return db.daily_uploads.filter((d) => ids.has(d.team_id));
+      }
+      if (role === "judge" && user) {
+        const { teamIds } = judgeContextLocal(db, user.id);
+        return db.daily_uploads.filter((d) => teamIds.has(d.team_id));
+      }
+      return [];
+    }
     case "notifications":
       return user ? db.notifications.filter((n) => n.user_id === user.id) : [];
     case "email_logs":
@@ -1130,16 +1431,20 @@ export async function localRpc<T = unknown>(fn: string, args: Record<string, any
 
     case "tpo_dashboard_stats": {
       if (role !== "tpo") throw new Error("Only the TPO can view dashboard stats");
+      const ed = parseEdition(args.p_edition);
+      const edTeams = db.teams.filter((t) => (t.edition_year ?? 2027) === ed);
+      const edTeamIds = new Set(edTeams.map((t) => t.id));
       const activeMentors = db.mentor_profiles.filter((m) => m.is_active);
-      const assignedMentorIds = new Set(db.mentor_assignments.filter((a) => a.status === "ACTIVE").map((a) => a.mentor_id));
-      const approvedTeams = db.teams.filter((t) => t.registration_status === "APPROVED");
-      const assignedTeamIds = new Set(db.mentor_assignments.filter((a) => a.status === "ACTIVE").map((a) => a.team_id));
+      const assignedMentorIds = new Set(db.mentor_assignments.filter((a) => a.status === "ACTIVE" && edTeamIds.has(a.team_id)).map((a) => a.mentor_id));
+      const approvedTeams = edTeams.filter((t) => t.registration_status === "APPROVED");
+      const assignedTeamIds = new Set(db.mentor_assignments.filter((a) => a.status === "ACTIVE" && edTeamIds.has(a.team_id)).map((a) => a.team_id));
+      const studentIdsInEd = new Set(db.team_members.filter((tm) => edTeamIds.has(tm.team_id)).map((tm) => tm.student_id));
       const months: { month: string; teams: number }[] = [];
       const now = new Date();
       for (let i = 5; i >= 0; i--) {
         const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
         const label = d.toLocaleString("en-US", { month: "short" });
-        const count = db.teams.filter((t) => {
+        const count = edTeams.filter((t) => {
           const sd = new Date(t.submitted_at);
           return sd.getFullYear() === d.getFullYear() && sd.getMonth() === d.getMonth();
         }).length;
@@ -1148,29 +1453,32 @@ export async function localRpc<T = unknown>(fn: string, args: Record<string, any
       return {
         total_ideas: db.project_ideas.length,
         published_ideas: db.project_ideas.filter((i) => i.status === "PUBLISHED").length,
-        total_teams: db.teams.length,
-        total_students: db.student_profiles.length,
+        total_teams: edTeams.length,
+        total_students: studentIdsInEd.size,
         assigned_mentors: assignedMentorIds.size,
         total_mentors: activeMentors.length,
-        pending_registrations: db.teams.filter((t) => t.registration_status === "PENDING").length,
-        pending_member_requests: db.additional_member_requests.filter((r) => r.status === "PENDING").length,
-        pending_mentor_reviews: db.teams.filter((t) => ["NOT_STARTED", "UNDER_REVIEW", "MODIFICATIONS_REQUESTED"].includes(t.project_status) && t.registration_status === "APPROVED").length,
-        awaiting_final: db.teams.filter((t) => t.project_status === "MENTOR_APPROVED").length,
-        approved_projects: db.teams.filter((t) => t.project_status === "FINAL_APPROVED").length,
+        pending_registrations: edTeams.filter((t) => t.registration_status === "PENDING").length,
+        pending_member_requests: db.additional_member_requests.filter((r) => r.status === "PENDING" && edTeamIds.has(r.team_id)).length,
+        pending_mentor_reviews: edTeams.filter((t) => ["NOT_STARTED", "UNDER_REVIEW", "MODIFICATIONS_REQUESTED"].includes(t.project_status) && t.registration_status === "APPROVED").length,
+        awaiting_final: edTeams.filter((t) => t.project_status === "MENTOR_APPROVED").length,
+        approved_projects: edTeams.filter((t) => t.project_status === "FINAL_APPROVED").length,
         unassigned_teams: approvedTeams.filter((t) => !assignedTeamIds.has(t.id)).length,
+        placed_teams: db.slot_positions.filter((p) => p.edition_year === ed).length,
+        total_visitors: db.visitors.filter((v) => v.edition_year === ed).length,
+        total_judges: db.judges.filter((j) => j.edition_year === ed && j.is_active).length,
         by_category: CATEGORIES.map((c) => ({
           name: c.name,
           slug: c.slug,
           ideas: db.project_ideas.filter((i) => i.category_id === c.id).length,
-          teams: db.teams.filter((t) => db.project_ideas.find((i) => i.id === t.project_id)?.category_id === c.id).length,
+          teams: edTeams.filter((t) => db.project_ideas.find((i) => i.id === t.project_id)?.category_id === c.id).length,
         })),
         registration_stats: ["PENDING", "APPROVED", "REJECTED"].map((status) => ({
           status,
-          count: db.teams.filter((t) => t.registration_status === status).length,
+          count: edTeams.filter((t) => t.registration_status === status).length,
         })),
         approval_stats: ["NOT_STARTED", "UNDER_REVIEW", "MODIFICATIONS_REQUESTED", "MENTOR_APPROVED", "FINAL_APPROVED", "REJECTED"].map((status) => ({
           status,
-          count: db.teams.filter((t) => t.project_status === status).length,
+          count: edTeams.filter((t) => t.project_status === status).length,
         })),
         monthly_registrations: months,
       } as T;
@@ -1510,6 +1818,604 @@ export async function localRpc<T = unknown>(fn: string, args: Record<string, any
       return undefined as T;
     }
 
+    // =========================================================================
+    // TECHMANJARI PHASE 2 RPCs
+    // =========================================================================
+
+    case "tpo_venue_overview": {
+      if (role !== "tpo") throw new Error("Only the TPO can manage venue allocations");
+      const ed = parseEdition(args.p_edition);
+      const slots = db.slots.filter((s) => s.edition_year === ed).sort((a, b) => a.category_id - b.category_id || a.slot_number - b.slot_number);
+      const edTeams = db.teams.filter((t) => (t.edition_year ?? 2027) === ed).map((t) => hydrateTeamFull(db, t));
+      const placedIds = new Set(db.slot_positions.filter((p) => p.edition_year === ed).map((p) => p.team_id));
+      const unassigned_teams = edTeams.filter((t) => t.registration_status !== "REJECTED" && !placedIds.has(t.id));
+      const positions = db.slot_positions
+        .filter((p) => p.edition_year === ed)
+        .map((p) => {
+          const s = slots.find((sl) => sl.id === p.slot_id);
+          return {
+            ...p,
+            slot_code: s?.code ?? "",
+            location_code: s ? formatLocationCode(s.code, p.position_number) : "",
+            team: edTeams.find((t) => t.id === p.team_id) ?? null,
+          };
+        });
+      return { edition_year: ed, slots, positions, unassigned_teams } as T;
+    }
+
+    case "tpo_assign_slot_position": {
+      if (role !== "tpo" || !user) throw new Error("Only the TPO can allocate venue positions");
+      const ed = parseEdition(args.p_edition);
+      const slotId = String(args.p_slot_id ?? "");
+      const teamId = String(args.p_team_id ?? "");
+      let targetPos = args.p_position != null ? Number(args.p_position) : null;
+
+      const slot = db.slots.find((s) => s.id === slotId);
+      if (!slot) throw new Error("Target slot not found");
+      if (slot.edition_year !== ed) throw new Error("Slot belongs to a different edition");
+
+      const team = db.teams.find((t) => t.id === teamId);
+      if (!team) throw new Error("Team not found");
+      if ((team.edition_year ?? 2027) !== ed) throw new Error("Team belongs to a different edition");
+      if (team.registration_status === "REJECTED") throw new Error("Rejected teams cannot be allocated a venue position");
+      const idea = db.project_ideas.find((i) => i.id === team.project_id);
+      if (!idea || idea.category_id !== slot.category_id) {
+        const teamCat = CATEGORIES.find((c) => c.id === idea?.category_id)?.name ?? "different";
+        const slotCat = CATEGORIES.find((c) => c.id === slot.category_id)?.name ?? "other";
+        throw new Error(`Category mismatch: ${teamCat} team "${team.name}" cannot be placed in ${slot.code} (${slotCat}).`);
+      }
+
+      const inSlot = db.slot_positions.filter((p) => p.slot_id === slot.id);
+      const alreadyInSameSlot = inSlot.some((p) => p.team_id === teamId);
+      if (!alreadyInSameSlot && inSlot.length >= slot.capacity) {
+        throw new Error(`Slot ${slot.code} is full (10/10). Choose another slot or move a team first.`);
+      }
+
+      if (targetPos === null) {
+        const taken = new Set(inSlot.map((p) => p.position_number));
+        for (let p = 1; p <= 10; p++) {
+          if (!taken.has(p)) { targetPos = p; break; }
+        }
+        if (targetPos === null) throw new Error(`Slot ${slot.code} is full (10/10).`);
+      }
+      if (targetPos < 1 || targetPos > 10 || !Number.isInteger(targetPos)) throw new Error("Position must be between 1 and 10");
+
+      const occ = inSlot.find((p) => p.position_number === targetPos);
+      if (occ) {
+        if (occ.team_id === teamId) return { location_code: formatLocationCode(slot.code, targetPos) } as T;
+        throw new Error(`Position ${formatLocationCode(slot.code, targetPos)} is already occupied.`);
+      }
+
+      db.slot_positions = db.slot_positions.filter((p) => !(p.edition_year === ed && p.team_id === teamId));
+      db.slot_positions.push({
+        id: uid(),
+        edition_year: ed,
+        slot_id: slot.id,
+        position_number: targetPos,
+        team_id: teamId,
+        assigned_by: user.id,
+        assigned_at: nowIso(),
+      });
+      await writeDB(db);
+      return { location_code: formatLocationCode(slot.code, targetPos) } as T;
+    }
+
+    case "tpo_swap_slot_positions": {
+      if (role !== "tpo") throw new Error("Only the TPO can swap positions");
+      const ed = parseEdition(args.p_edition);
+      const a = db.slot_positions.find((p) => p.id === args.p_pos_a_id && p.edition_year === ed);
+      const b = db.slot_positions.find((p) => p.id === args.p_pos_b_id && p.edition_year === ed);
+      if (!a || !b) throw new Error("Both positions must be occupied to swap");
+      if (a.id === b.id) throw new Error("Choose two different positions to swap");
+      const sa = db.slots.find((s) => s.id === a.slot_id);
+      const sb = db.slots.find((s) => s.id === b.slot_id);
+      if (!sa || !sb || sa.category_id !== sb.category_id) throw new Error("Teams can only be swapped within the same category");
+      const tmp = a.team_id;
+      a.team_id = b.team_id;
+      b.team_id = tmp;
+      await writeDB(db);
+      return { ok: true } as T;
+    }
+
+    case "tpo_clear_slot_position": {
+      if (role !== "tpo") throw new Error("Only the TPO can clear positions");
+      db.slot_positions = db.slot_positions.filter((p) => p.id !== args.p_position_id);
+      await writeDB(db);
+      return { ok: true } as T;
+    }
+
+    case "tpo_auto_assign_slots": {
+      if (role !== "tpo" || !user) throw new Error("Only the TPO can auto-assign teams");
+      const ed = parseEdition(args.p_edition);
+      const edSlots = db.slots.filter((s) => s.edition_year === ed).sort((a, b) => a.category_id - b.category_id || a.slot_number - b.slot_number);
+      const placedIds = new Set(db.slot_positions.filter((p) => p.edition_year === ed).map((p) => p.team_id));
+      const candidates = db.teams
+        .filter((t) => (t.edition_year ?? 2027) === ed && t.registration_status !== "REJECTED" && !placedIds.has(t.id))
+        .sort((a, b) => a.submitted_at.localeCompare(b.submitted_at));
+
+      let assigned = 0;
+      let skipped = 0;
+      for (const team of candidates) {
+        const idea = db.project_ideas.find((i) => i.id === team.project_id);
+        if (!idea) { skipped++; continue; }
+        const catSlots = edSlots.filter((s) => s.category_id === idea.category_id);
+        let placed = false;
+        for (const slot of catSlots) {
+          const inSlot = db.slot_positions.filter((p) => p.slot_id === slot.id);
+          if (inSlot.length >= slot.capacity) continue;
+          const taken = new Set(inSlot.map((p) => p.position_number));
+          for (let pos = 1; pos <= 10; pos++) {
+            if (!taken.has(pos)) {
+              db.slot_positions.push({
+                id: uid(),
+                edition_year: ed,
+                slot_id: slot.id,
+                position_number: pos,
+                team_id: team.id,
+                assigned_by: user.id,
+                assigned_at: nowIso(),
+              });
+              assigned++;
+              placed = true;
+              break;
+            }
+          }
+          if (placed) break;
+        }
+        if (!placed) skipped++;
+      }
+      await writeDB(db);
+      return { assigned, skipped } as T;
+    }
+
+    case "get_daily_upload_url": {
+      if (role !== "team_leader" || !user) throw new Error("Only team leaders can upload daily images");
+      return { r2_enabled: false } as T;
+    }
+
+    case "team_upload_daily_image": {
+      if (role !== "team_leader" || !user) throw new Error("Only team leaders can upload daily project images");
+      const day = Number(args.p_day) as 1 | 2 | 3 | 4;
+      if (![1, 2, 3, 4].includes(day)) throw new Error("Day must be between 1 and 4");
+      const imageRef = String(args.p_image_url || args.p_image_data || "");
+      if (!imageRef.startsWith("data:image/") && !/^https?:\/\//i.test(imageRef)) {
+        throw new Error("Please select a valid image file");
+      }
+      const team = db.teams.find((t) => t.leader_user_id === user.id);
+      if (!team) throw new Error("No team linked to your account");
+
+      const hydrated = hydrateTeamFull(db, team);
+      const assign = db.mentor_assignments.find((a) => a.team_id === team.id && a.status === "ACTIVE");
+      const mentor = assign ? db.mentor_profiles.find((m) => m.id === assign.mentor_id) : undefined;
+      const upload: DailyUpload = {
+        id: uid(),
+        edition_year: team.edition_year ?? 2027,
+        team_id: team.id,
+        mentor_id: mentor?.id ?? null,
+        day_number: day,
+        image_data: imageRef,
+        caption: args.p_caption ? String(args.p_caption).trim() : null,
+        uploaded_by: user.id,
+        created_at: nowIso(),
+      };
+      db.daily_uploads.unshift(upload);
+      const loc = hydrated.slot_position?.location_code ? ` (${hydrated.slot_position.location_code})` : "";
+      const mentorPhrase = mentor ? ` to Mentor ${mentor.full_name}` : "";
+      const msg = `Team ${team.name}${loc} uploaded Day ${day} image${mentorPhrase}.`;
+      notifyTpos(db, `Day ${day} upload received`, msg, "info", "/tpo/daily-uploads");
+      if (mentor?.user_id) notifyUser(db, mentor.user_id, `Day ${day} image uploaded`, msg, "info", "/mentor/daily-uploads");
+      await writeDB(db);
+      emitNotifications();
+      return upload as T;
+    }
+
+    case "team_delete_daily_upload": {
+      if (role !== "team_leader" || !user) throw new Error("Only team leaders can delete their uploads");
+      const team = db.teams.find((t) => t.leader_user_id === user.id);
+      if (!team) throw new Error("No team found");
+      db.daily_uploads = db.daily_uploads.filter((d) => !(d.id === args.p_upload_id && d.team_id === team.id));
+      await writeDB(db);
+      return { ok: true } as T;
+    }
+
+    case "get_daily_uploads_board": {
+      if (!user) throw new Error("Not authenticated");
+      const ed = parseEdition(args.p_edition);
+      const page = Math.max(1, Number(args.p_page || 1));
+      const pageSize = Math.min(100, Math.max(1, Number(args.p_page_size || (role === "team_leader" ? 50 : 24))));
+      const dayFilter = args.p_day && args.p_day !== "all" ? Number(args.p_day) : null;
+      const catFilter = args.p_category && args.p_category !== "all" ? Number(args.p_category) : null;
+      const slotFilter = args.p_slot && args.p_slot !== "all" ? String(args.p_slot) : null;
+      const teamFilter = args.p_team && args.p_team !== "all" ? String(args.p_team) : null;
+      const searchFilter = args.p_search ? String(args.p_search).trim().toLowerCase() : "";
+
+      let filteredTeams = db.teams.filter((t) => (t.edition_year ?? 2027) === ed && t.registration_status !== "REJECTED");
+      if (role === "team_leader") filteredTeams = db.teams.filter((t) => t.leader_user_id === user.id);
+      else if (role === "mentor") {
+        const ids = mentorTeamIds(db, user.id);
+        filteredTeams = filteredTeams.filter((t) => ids.has(t.id));
+      } else if (role !== "tpo") {
+        throw new Error("Unauthorized");
+      }
+
+      const teams = filteredTeams.map((t) => {
+        const h = hydrateTeamFull(db, t);
+        const mentor = h.assignments?.find((a) => a.status === "ACTIVE")?.mentor;
+        return {
+          id: t.id,
+          name: t.name,
+          registration_id: t.registration_id,
+          edition_year: t.edition_year ?? 2027,
+          registration_status: t.registration_status,
+          project_title: h.project?.title ?? "",
+          category_id: h.project?.category_id ?? 1,
+          slot_id: h.slot_position?.slot_id ?? null,
+          slot_code: h.slot_position?.slot_code ?? null,
+          position_number: h.slot_position?.position_number ?? null,
+          location_code: h.slot_position?.location_code ?? null,
+          mentor_name: mentor?.full_name ?? null,
+        };
+      });
+      const teamMap = new Map(teams.map((t) => [t.id, t]));
+
+      // Lightweight cell_counts
+      const countByKey = new Map<string, number>();
+      db.daily_uploads.forEach((u) => {
+        if (!teamMap.has(u.team_id)) return;
+        const k = `${u.team_id}::${u.day_number}`;
+        countByKey.set(k, (countByKey.get(k) ?? 0) + 1);
+      });
+      const cell_counts = [...countByKey.entries()].map(([k, count]) => {
+        const [team_id, dayStr] = k.split("::");
+        return { team_id, day_number: Number(dayStr), count };
+      });
+
+      const allUploads = db.daily_uploads
+        .filter((u) => {
+          const t = teamMap.get(u.team_id);
+          if (!t) return false;
+          if (dayFilter && u.day_number !== dayFilter) return false;
+          if (catFilter && t.category_id !== catFilter) return false;
+          if (slotFilter) {
+            if (slotFilter === "UNASSIGNED" && t.slot_code) return false;
+            if (slotFilter !== "UNASSIGNED" && t.slot_code !== slotFilter) return false;
+          }
+          if (teamFilter && t.id !== teamFilter) return false;
+          const m = u.mentor_id ? db.mentor_profiles.find((mp) => mp.id === u.mentor_id) : undefined;
+          const mentorName = m?.full_name ?? t.mentor_name ?? "";
+          if (searchFilter && !`${t.name} ${t.location_code ?? ""} ${mentorName} ${u.caption ?? ""}`.toLowerCase().includes(searchFilter)) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .map((u) => {
+          const t = teamMap.get(u.team_id)!;
+          const m = u.mentor_id ? db.mentor_profiles.find((mp) => mp.id === u.mentor_id) : undefined;
+          return {
+            ...u,
+            team_name: t.name,
+            registration_id: t.registration_id,
+            category_id: t.category_id,
+            slot_code: t.slot_code,
+            location_code: t.location_code,
+            mentor_name: m?.full_name ?? t.mentor_name ?? null,
+          };
+        });
+
+      const total_uploads = allUploads.length;
+      const pages = Math.max(1, Math.ceil(total_uploads / pageSize));
+      const uploads = allUploads.slice((page - 1) * pageSize, page * pageSize);
+
+      return { teams, cell_counts, uploads, total_uploads, page, pages } as T;
+    }
+
+    case "register_visitor": {
+      const ed = parseEdition(args.edition_year);
+      const visitorType = args.visitor_type === "EXPERT" ? "EXPERT" : "GENERAL";
+      const subtype = visitorType === "EXPERT" ? (args.expert_subtype === "SCHOOL" ? "SCHOOL" : "TECHNICAL") : null;
+      const fullName = String(args.full_name ?? "").trim();
+      const mobile = String(args.mobile ?? "").trim();
+      const organization = visitorType === "EXPERT" ? String(args.organization ?? "").trim() : null;
+      const email = visitorType === "EXPERT" ? String(args.email ?? "").trim().toLowerCase() : null;
+      const studentCount = visitorType === "EXPERT" && subtype === "SCHOOL" ? Number(args.student_count ?? 1) : null;
+      if (fullName.length < 2) throw new Error("Full name is required");
+
+      const prefix = visitorType === "EXPERT" ? "EXP" : "VIS";
+      const code = `TM${String(ed).slice(-2)}-${prefix}-${String(db.nextVisitorSeq++).padStart(4, "0")}`;
+      const visitor: Visitor = {
+        id: uid(),
+        edition_year: ed,
+        visitor_code: code,
+        visitor_type: visitorType,
+        expert_subtype: subtype,
+        full_name: fullName,
+        organization,
+        student_count: studentCount,
+        email,
+        mobile,
+        created_at: nowIso(),
+      };
+      db.visitors.unshift(visitor);
+      await writeDB(db);
+      return visitor as T;
+    }
+
+    case "tpo_list_visitors": {
+      if (role !== "tpo") throw new Error("Only the TPO can view visitors");
+      const ed = parseEdition(args.p_edition);
+      return db.visitors.filter((v) => v.edition_year === ed).sort((a, b) => b.created_at.localeCompare(a.created_at)) as T;
+    }
+
+    case "tpo_visitors_query": {
+      if (role !== "tpo") throw new Error("Only the TPO can view visitors");
+      const ed = parseEdition(args.p_edition);
+      const page = Math.max(1, Number(args.p_page || 1));
+      const pageSize = Math.min(200, Math.max(1, Number(args.p_page_size || 25)));
+      const typeFilter = String(args.p_type || "all");
+      const search = String(args.p_search || "").trim().toLowerCase();
+
+      const edRows = db.visitors.filter((v) => v.edition_year === ed).sort((a, b) => b.created_at.localeCompare(a.created_at));
+      const stats = {
+        total: edRows.length,
+        tech_count: edRows.filter((v) => v.visitor_type === "EXPERT" && v.expert_subtype === "TECHNICAL").length,
+        school_count: edRows.filter((v) => v.visitor_type === "EXPERT" && v.expert_subtype === "SCHOOL").length,
+        school_students: edRows.reduce((s, v) => s + (v.visitor_type === "EXPERT" && v.expert_subtype === "SCHOOL" ? (v.student_count ?? 0) : 0), 0),
+        general_count: edRows.filter((v) => v.visitor_type === "GENERAL").length,
+      };
+      const filtered = edRows.filter((v) => {
+        if (typeFilter === "EXPERT_TECH" && !(v.visitor_type === "EXPERT" && v.expert_subtype === "TECHNICAL")) return false;
+        if (typeFilter === "EXPERT_SCHOOL" && !(v.visitor_type === "EXPERT" && v.expert_subtype === "SCHOOL")) return false;
+        if (typeFilter === "GENERAL" && v.visitor_type !== "GENERAL") return false;
+        if (search && !`${v.full_name} ${v.visitor_code} ${v.organization ?? ""} ${v.mobile} ${v.email ?? ""}`.toLowerCase().includes(search)) return false;
+        return true;
+      });
+      const total = filtered.length;
+      const pages = Math.max(1, Math.ceil(total / pageSize));
+      const rows = filtered.slice((page - 1) * pageSize, page * pageSize);
+      return { rows, total, page, pages, stats } as T;
+    }
+
+    case "tpo_visitors_export_chunk": {
+      if (role !== "tpo") throw new Error("Only the TPO can export visitors");
+      const ed = parseEdition(args.p_edition);
+      const offset = Math.max(0, Number(args.p_offset || 0));
+      const limit = Math.min(2000, Math.max(1, Number(args.p_limit || 2000)));
+      const typeFilter = String(args.p_type || "all");
+      const search = String(args.p_search || "").trim().toLowerCase();
+      const filtered = db.visitors
+        .filter((v) => v.edition_year === ed)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .filter((v) => {
+          if (typeFilter === "EXPERT_TECH" && !(v.visitor_type === "EXPERT" && v.expert_subtype === "TECHNICAL")) return false;
+          if (typeFilter === "EXPERT_SCHOOL" && !(v.visitor_type === "EXPERT" && v.expert_subtype === "SCHOOL")) return false;
+          if (typeFilter === "GENERAL" && v.visitor_type !== "GENERAL") return false;
+          if (search && !`${v.full_name} ${v.visitor_code} ${v.organization ?? ""} ${v.mobile} ${v.email ?? ""}`.toLowerCase().includes(search)) return false;
+          return true;
+        });
+      return filtered.slice(offset, offset + limit) as T;
+    }
+
+    case "tpo_create_judge": {
+      if (role !== "tpo") throw new Error("Only the TPO can create judges");
+      const ed = parseEdition(args.p_edition);
+      const fullName = String(args.p_full_name ?? "").trim();
+      const email = String(args.p_email ?? "").trim().toLowerCase();
+      const categoryId = Number(args.p_category_id);
+      if (fullName.length < 2) throw new Error("Judge name is required");
+      if (db.users.some((u) => u.email.toLowerCase() === email)) throw new Error(`An account with email ${email} already exists`);
+
+      const tempPassword = `TM-${Math.random().toString(36).slice(2, 8).toUpperCase()}!9`;
+      const uId = uid();
+      const ts = nowIso();
+      db.users.push({
+        id: uId,
+        email,
+        password: tempPassword,
+        full_name: fullName,
+        phone: args.p_phone ? String(args.p_phone).trim() : null,
+        role_id: 4,
+        is_active: true,
+        must_change_password: true,
+        activated_at: ts,
+        created_at: ts,
+      });
+      const judge: JudgeProfile = {
+        id: uid(),
+        user_id: uId,
+        edition_year: ed,
+        full_name: fullName,
+        email,
+        phone: args.p_phone ? String(args.p_phone).trim() : null,
+        organization: args.p_organization ? String(args.p_organization).trim() : null,
+        designation: args.p_designation ? String(args.p_designation).trim() : null,
+        category_id: categoryId,
+        is_active: true,
+        must_change_password: true,
+        created_at: ts,
+      };
+      db.judges.unshift(judge);
+      queueEmail(
+        db,
+        email,
+        `TechManjari ${ed} Judge Login Credentials`,
+        "judge_credentials",
+        [`Hello ${fullName},`, `Email: ${email}`, `Temporary Password: ${tempPassword}`, "You must change your password on first login."],
+      );
+      const emailRes = await flushQueuedEmails(db);
+      await writeDB(db);
+      return { judge, temp_password: tempPassword, email_sent: emailRes.sent > 0 } as T;
+    }
+
+    case "tpo_set_judge_allocations": {
+      if (role !== "tpo") throw new Error("Only the TPO can allocate judges");
+      const judge = db.judges.find((j) => j.id === args.p_judge_id);
+      if (!judge) throw new Error("Judge not found");
+      const slotIds: string[] = Array.isArray(args.p_slot_ids) ? args.p_slot_ids : [];
+      const teamIds: string[] = Array.isArray(args.p_team_ids) ? args.p_team_ids : [];
+      for (const sid of slotIds) {
+        const s = db.slots.find((x) => x.id === sid);
+        if (!s || s.edition_year !== judge.edition_year || s.category_id !== judge.category_id) {
+          throw new Error("All allocated slots must belong to the judge's edition and category");
+        }
+      }
+      for (const tid of teamIds) {
+        const t = db.teams.find((x) => x.id === tid);
+        const idea = t ? db.project_ideas.find((i) => i.id === t.project_id) : undefined;
+        if (!t || (t.edition_year ?? 2027) !== judge.edition_year || idea?.category_id !== judge.category_id) {
+          throw new Error("All allocated teams must belong to the judge's edition and category");
+        }
+      }
+      db.judge_allocations = db.judge_allocations.filter((a) => a.judge_id !== judge.id);
+      for (const sid of [...new Set(slotIds)]) {
+        db.judge_allocations.push({ id: uid(), edition_year: judge.edition_year, judge_id: judge.id, allocation_type: "SLOT", slot_id: sid, team_id: null, created_at: nowIso() });
+      }
+      for (const tid of [...new Set(teamIds)]) {
+        db.judge_allocations.push({ id: uid(), edition_year: judge.edition_year, judge_id: judge.id, allocation_type: "TEAM", slot_id: null, team_id: tid, created_at: nowIso() });
+      }
+      await writeDB(db);
+      return { ok: true } as T;
+    }
+
+    case "tpo_list_judges": {
+      if (role !== "tpo") throw new Error("Only the TPO can manage judges");
+      const ed = parseEdition(args.p_edition);
+      return db.judges
+        .filter((j) => j.edition_year === ed)
+        .map((j) => {
+          const u = db.users.find((x) => x.id === j.user_id);
+          const allocs = db.judge_allocations
+            .filter((a) => a.judge_id === j.id)
+            .map((a) => ({
+              ...a,
+              slot_code: a.slot_id ? db.slots.find((s) => s.id === a.slot_id)?.code ?? null : null,
+              team_name: a.team_id ? db.teams.find((t) => t.id === a.team_id)?.name ?? null : null,
+            }));
+          const assignedTeams = new Set<string>();
+          for (const a of allocs) {
+            if (a.allocation_type === "TEAM" && a.team_id) assignedTeams.add(a.team_id);
+            if (a.allocation_type === "SLOT" && a.slot_id) {
+              db.slot_positions.filter((p) => p.slot_id === a.slot_id).forEach((p) => assignedTeams.add(p.team_id));
+            }
+          }
+          const scored = db.scores.filter((s) => s.judge_id === j.id && s.status === "SUBMITTED" && assignedTeams.has(s.team_id)).length;
+          return { ...j, must_change_password: Boolean(u?.must_change_password), allocations: allocs, assigned_team_count: assignedTeams.size, scored_team_count: scored };
+        }) as T;
+    }
+
+    case "tpo_toggle_judge_active": {
+      if (role !== "tpo") throw new Error("Only the TPO can update judges");
+      const j = db.judges.find((x) => x.id === args.p_judge_id);
+      if (j) {
+        j.is_active = Boolean(args.p_active);
+        const u = db.users.find((x) => x.id === j.user_id);
+        if (u) u.is_active = j.is_active;
+        await writeDB(db);
+      }
+      return { ok: true } as T;
+    }
+
+    case "judge_dashboard_data": {
+      if (role !== "judge" || !user) throw new Error("Only judges can access the Judge Portal");
+      const ctx = judgeContextLocal(db, user.id);
+      if (!ctx.judge) throw new Error("Judge profile not found or inactive");
+      const allocs = db.judge_allocations
+        .filter((a) => a.judge_id === ctx.judge!.id)
+        .map((a) => {
+          const sl = a.slot_id ? db.slots.find((s) => s.id === a.slot_id) : undefined;
+          return { ...a, slot_code: sl?.code ?? null, slot_number: sl?.slot_number ?? null };
+        });
+      const teams = db.teams.filter((t) => ctx.teamIds.has(t.id)).map((t) => hydrateTeamFull(db, t));
+      const scores = db.scores.filter((s) => s.judge_id === ctx.judge!.id);
+      return { judge: ctx.judge, allocations: allocs, teams, scores } as T;
+    }
+
+    case "judge_save_score": {
+      if (role !== "judge" || !user) throw new Error("Only judges can submit scores");
+      const ctx = judgeContextLocal(db, user.id);
+      if (!ctx.judge) throw new Error("Judge profile not found or inactive");
+      const teamId = String(args.p_team_id ?? "");
+      if (!ctx.teamIds.has(teamId)) throw new Error("This team is not allocated to you");
+      const existing = db.scores.find((s) => s.judge_id === ctx.judge!.id && s.team_id === teamId);
+      if (existing?.is_locked) throw new Error("Scores are locked after submission. Ask the TPO to unlock them if a revision is needed.");
+
+      const nums = [args.p_looks, args.p_technical, args.p_communication, args.p_innovation, args.p_impact].map(Number);
+      if (nums.some((n) => Number.isNaN(n) || n < 0 || n > 10)) throw new Error("Each criterion score must be between 0 and 10");
+      const submit = Boolean(args.p_submit);
+      const total = nums.reduce((a, b) => a + b, 0);
+      const ts = nowIso();
+
+      let saved: Score;
+      if (existing) {
+        Object.assign(existing, {
+          looks_score: nums[0],
+          technical_score: nums[1],
+          communication_score: nums[2],
+          innovation_score: nums[3],
+          impact_score: nums[4],
+          total_score: total,
+          remarks: args.p_remarks ? String(args.p_remarks).trim() : null,
+          status: submit ? "SUBMITTED" : "DRAFT",
+          is_locked: submit,
+          submitted_at: submit ? ts : null,
+          updated_at: ts,
+        });
+        saved = existing;
+      } else {
+        saved = {
+          id: uid(),
+          edition_year: ctx.judge.edition_year,
+          judge_id: ctx.judge.id,
+          team_id: teamId,
+          looks_score: nums[0],
+          technical_score: nums[1],
+          communication_score: nums[2],
+          innovation_score: nums[3],
+          impact_score: nums[4],
+          total_score: total,
+          remarks: args.p_remarks ? String(args.p_remarks).trim() : null,
+          status: submit ? "SUBMITTED" : "DRAFT",
+          is_locked: submit,
+          submitted_at: submit ? ts : null,
+          unlocked_at: null,
+          updated_at: ts,
+        };
+        db.scores.push(saved);
+      }
+      if (submit) {
+        const t = db.teams.find((x) => x.id === teamId);
+        notifyTpos(db, "Judge score submitted", `${ctx.judge.full_name} submitted final score (${total}/50) for ${t?.name ?? "Team"}.`, "success", "/tpo/marksheet");
+      }
+      await writeDB(db);
+      emitNotifications();
+      return saved as T;
+    }
+
+    case "tpo_unlock_score": {
+      if (role !== "tpo") throw new Error("Only the TPO can unlock submitted scores");
+      const s = db.scores.find((x) => x.id === args.p_score_id);
+      if (!s) throw new Error("Score record not found");
+      s.is_locked = false;
+      s.status = "DRAFT";
+      s.unlocked_at = nowIso();
+      s.updated_at = nowIso();
+      await writeDB(db);
+      return s as T;
+    }
+
+    case "tpo_marksheet_data": {
+      if (role !== "tpo") throw new Error("Only the TPO can view the Marksheet Portal");
+      const ed = parseEdition(args.p_edition);
+      const teams = db.teams.filter((t) => (t.edition_year ?? 2027) === ed && t.registration_status !== "REJECTED").map((t) => hydrateTeamFull(db, t));
+      const slots = db.slots.filter((s) => s.edition_year === ed).sort((a, b) => a.category_id - b.category_id || a.slot_number - b.slot_number);
+      const judges = db.judges.filter((j) => j.edition_year === ed);
+      const allocations = db.judge_allocations.filter((a) => a.edition_year === ed);
+      const scores = db.scores
+        .filter((s) => s.edition_year === ed)
+        .map((s) => ({ ...s, judge_name: judges.find((j) => j.id === s.judge_id)?.full_name ?? "Judge" }));
+      return { edition_year: ed, teams, slots, judges, allocations, scores } as T;
+    }
+
     default:
       throw new Error(`Unknown RPC: ${fn}`);
   }
@@ -1564,9 +2470,11 @@ export async function localCallFunction<T = unknown>(name: string, body: Record<
     });
 
     const teamId = uid();
-    const regId = `IH-2026-0${db.nextRegSeq++}`;
+    const editionYear = parseEdition(body.edition_year);
+    const regId = `IH-${editionYear}-0${db.nextRegSeq++}`;
     db.teams.unshift({
       id: teamId,
+      edition_year: editionYear,
       registration_id: regId,
       name: teamName,
       project_id: idea.id,
@@ -1772,7 +2680,10 @@ export function createLocalSupabaseClient() {
         const db = readDB();
         const u = getCurrentUser(db);
         if (!u) return { data: { user: null }, error: { message: "Not authenticated" } };
-        if (password) u.password = password;
+        if (password) {
+          u.password = password;
+          u.must_change_password = false;
+        }
         await writeDB(db);
         const session = makeSession(u);
         writeSession(session);

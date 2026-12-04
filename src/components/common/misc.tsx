@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { AlertTriangle, ChevronLeft, ChevronRight, ChevronsUpDown, ArrowDown, ArrowUp, Inbox, Loader2, Search, type LucideIcon } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, ChevronsUpDown, ArrowDown, ArrowUp, Inbox, Loader2, MapPin, Search, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,6 +27,21 @@ export function CategoryBadge({ categoryId, className }: { categoryId: number; c
   return (
     <span className={cn("inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold", c.tint, className)}>
       <Icon className="h-3.5 w-3.5" /> {c.short}
+    </span>
+  );
+}
+
+export function LocationBadge({ location, className }: { location?: string | null; className?: string }) {
+  if (!location) {
+    return (
+      <span className={cn("inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-xs font-medium text-slate-500", className)}>
+        <MapPin className="h-3 w-3" /> Unassigned
+      </span>
+    );
+  }
+  return (
+    <span className={cn("inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 font-mono text-xs font-bold text-indigo-700", className)}>
+      <MapPin className="h-3 w-3" /> {location}
     </span>
   );
 }

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
-import { CategoryBadge, EmptyState, InfoRow, StatusBadge } from "@/components/common/misc";
+import { CategoryBadge, EmptyState, InfoRow, LocationBadge, StatusBadge } from "@/components/common/misc";
 import { REVIEW_TYPES } from "@/lib/constants";
 import { leaderOf, sortedMembers } from "@/lib/queries";
 import { cn, fmtDate, fmtTime, titleCase } from "@/lib/utils";
@@ -21,6 +21,7 @@ export function TeamSummaryCard({ team, extra }: { team: Team; extra?: ReactNode
           <p className="font-mono text-xs text-slate-500">{team.registration_id}</p>
         </div>
         <div className="flex flex-wrap justify-end gap-2">
+          <LocationBadge location={team.slot_position?.location_code} />
           <StatusBadge status={team.registration_status} />
           <StatusBadge status={team.project_status} />
         </div>

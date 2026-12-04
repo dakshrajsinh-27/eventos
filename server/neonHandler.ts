@@ -4,16 +4,38 @@ import pg from "pg";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import nodemailer from "nodemailer";
+import {
+  createCloudinarySignedParams,
+  createR2PresignedPut,
+  getCloudinaryConfig,
+  getR2Config,
+  uploadDataUrlToCloudinary,
+  uploadDataUrlToR2,
+} from "./r2Storage";
 
-type RoleName = "tpo" | "team_leader" | "mentor";
-const ROLE_BY_ID: Record<number, RoleName> = { 1: "tpo", 2: "team_leader", 3: "mentor" };
+type RoleName = "tpo" | "team_leader" | "mentor" | "judge";
+const ROLE_BY_ID: Record<number, RoleName> = { 1: "tpo", 2: "team_leader", 3: "mentor", 4: "judge" };
 
 const CATEGORIES = [
-  { id: 1, slug: "startup", name: "Startup" },
-  { id: 2, slug: "research", name: "Research" },
-  { id: 3, slug: "ai", name: "Artificial Intelligence" },
-  { id: 4, slug: "social-impact", name: "Social Impact" },
+  { id: 1, slug: "startup", name: "Startup", prefix: "ST" },
+  { id: 2, slug: "research", name: "Research", prefix: "RS" },
+  { id: 3, slug: "ai", name: "Artificial Intelligence", prefix: "AI" },
+  { id: 4, slug: "social-impact", name: "Social Impact", prefix: "SI" },
 ];
+
+const DEFAULT_EDITION = 2027;
+function parseEdition(v: unknown): 2026 | 2027 | 2028 {
+  const n = Number(v);
+  return n === 2026 || n === 2027 || n === 2028 ? n : DEFAULT_EDITION;
+}
+
+function generateTempPassword(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+  let code = "";
+  const bytes = crypto.randomBytes(8);
+  for (let i = 0; i < 8; i++) code += chars[bytes[i] % chars.length];
+  return `TM-${code}!9`;
+}
 
 let pool: pg.Pool | null = null;
 let poolUrl = "";
@@ -54,9 +76,10 @@ interface AuthUser {
   email: string;
   full_name: string;
   phone: string | null;
-  role_id: 1 | 2 | 3;
+  role_id: 1 | 2 | 3 | 4;
   role: RoleName;
   is_active: boolean;
+  must_change_password: boolean;
   activated_at: string | null;
   created_at: string;
 }
@@ -71,7 +94,7 @@ async function resolveCaller(headers: Record<string, string | string[] | undefin
     const decoded = jwt.verify(token, jwtSecret()) as { sub?: string };
     if (!decoded.sub) return null;
     const res = await getPool().query(
-      `SELECT u.id, u.email, u.full_name, u.phone, u.role_id, u.is_active, u.activated_at, u.created_at, r.name AS role
+      `SELECT u.id, u.email, u.full_name, u.phone, u.role_id, u.is_active, u.must_change_password, u.activated_at, u.created_at, r.name AS role
        FROM public.users u
        JOIN public.roles r ON r.id = u.role_id
        WHERE u.id = $1`,
@@ -169,13 +192,38 @@ async function mentorTeamIds(userId: string): Promise<string[]> {
   return r.rows.map((x) => x.team_id as string);
 }
 
+async function judgeContext(userId: string): Promise<{ judge: any | null; teamIds: string[] }> {
+  const db = getPool();
+  const jr = await db.query(`SELECT * FROM public.judges WHERE user_id = $1 AND is_active = true`, [userId]);
+  const judge = jr.rows[0] ?? null;
+  if (!judge) return { judge: null, teamIds: [] };
+  const tr = await db.query(
+    `SELECT DISTINCT t_id FROM (
+       SELECT ja.team_id AS t_id
+       FROM public.judge_allocations ja
+       WHERE ja.judge_id = $1 AND ja.allocation_type = 'TEAM' AND ja.team_id IS NOT NULL
+       UNION
+       SELECT sp.team_id AS t_id
+       FROM public.judge_allocations ja
+       JOIN public.slot_positions sp ON sp.slot_id = ja.slot_id
+       WHERE ja.judge_id = $1 AND ja.allocation_type = 'SLOT' AND ja.slot_id IS NOT NULL
+     ) sub`,
+    [judge.id],
+  );
+  return { judge, teamIds: tr.rows.map((x) => x.t_id as string) };
+}
+
+function fmtLoc(code: string, pos: number) {
+  return `${code}/${String(pos).padStart(2, "0")}`;
+}
+
 async function hydrateTeams(rows: any[]): Promise<any[]> {
   if (rows.length === 0) return [];
   const db = getPool();
   const teamIds = rows.map((t) => t.id);
   const projectIds = [...new Set(rows.map((t) => t.project_id))];
 
-  const [projRes, memRes, assignRes] = await Promise.all([
+  const [projRes, memRes, assignRes, posRes] = await Promise.all([
     db.query(`SELECT * FROM public.project_ideas WHERE id = ANY($1::uuid[])`, [projectIds]),
     db.query(
       `SELECT tm.*, row_to_json(sp.*) AS student
@@ -190,6 +238,13 @@ async function hydrateTeams(rows: any[]): Promise<any[]> {
        FROM public.mentor_assignments ma
        JOIN public.mentor_profiles mp ON mp.id = ma.mentor_id
        WHERE ma.team_id = ANY($1::uuid[])`,
+      [teamIds],
+    ),
+    db.query(
+      `SELECT sp.*, s.code AS slot_code, s.category_id AS slot_category_id
+       FROM public.slot_positions sp
+       JOIN public.slots s ON s.id = sp.slot_id
+       WHERE sp.team_id = ANY($1::uuid[])`,
       [teamIds],
     ),
   ]);
@@ -207,12 +262,20 @@ async function hydrateTeams(rows: any[]): Promise<any[]> {
     arr.push(a);
     assignMap.set(a.team_id, arr);
   });
+  const posMap = new Map<string, any>();
+  posRes.rows.forEach((p) => {
+    posMap.set(p.team_id, {
+      ...p,
+      location_code: fmtLoc(p.slot_code, p.position_number),
+    });
+  });
 
   return rows.map((t) => ({
     ...t,
     project: projMap.get(t.project_id),
     members: memMap.get(t.id) ?? [],
     assignments: assignMap.get(t.id) ?? [],
+    slot_position: posMap.get(t.id) ?? null,
   }));
 }
 
@@ -229,6 +292,14 @@ const ALLOWED_TABLES = new Set([
   "project_approvals",
   "notifications",
   "email_logs",
+  "editions",
+  "slots",
+  "slot_positions",
+  "daily_uploads",
+  "visitors",
+  "judges",
+  "judge_allocations",
+  "scores",
 ]);
 
 const SAFE_COL = /^[a-z_][a-z0-9_]*$/;
@@ -275,9 +346,33 @@ async function handleQuery(caller: AuthUser | null, body: any) {
       else if (role === "mentor") {
         const ids = await mentorTeamIds(caller.id);
         whereParts.push(`t.id = ANY(${pushParam(ids)}::uuid[])`);
+      } else if (role === "judge") {
+        const j = await judgeContext(caller.id);
+        whereParts.push(`t.id = ANY(${pushParam(j.teamIds)}::uuid[])`);
       }
-    } else if (table === "mentor_profiles" || table === "mentor_assignments" || table === "email_logs") {
+    } else if (table === "mentor_profiles" || table === "mentor_assignments" || table === "email_logs" || table === "visitors") {
       if (role !== "tpo") return { status: 200, body: { data: singleMode === "maybeSingle" ? null : [], error: null } };
+    } else if (table === "judges" || table === "judge_allocations" || table === "scores") {
+      if (!caller) return { status: 200, body: { data: [], error: null } };
+      if (role === "judge") {
+        const j = await judgeContext(caller.id);
+        if (!j.judge) return { status: 200, body: { data: [], error: null } };
+        if (table === "judges") whereParts.push(`t.id = ${pushParam(j.judge.id)}`);
+        else whereParts.push(`t.judge_id = ${pushParam(j.judge.id)}`);
+      } else if (role !== "tpo") {
+        return { status: 200, body: { data: [], error: null } };
+      }
+    } else if (table === "daily_uploads") {
+      if (!caller) return { status: 200, body: { data: [], error: null } };
+      if (role === "team_leader") {
+        whereParts.push(`t.team_id IN (SELECT id FROM public.teams WHERE leader_user_id = ${pushParam(caller.id)})`);
+      } else if (role === "mentor") {
+        const ids = await mentorTeamIds(caller.id);
+        whereParts.push(`t.team_id = ANY(${pushParam(ids)}::uuid[])`);
+      } else if (role === "judge") {
+        const j = await judgeContext(caller.id);
+        whereParts.push(`t.team_id = ANY(${pushParam(j.teamIds)}::uuid[])`);
+      }
     } else if (table === "notifications") {
       if (!caller) return { status: 200, body: { data: [], count: 0, error: null } };
       whereParts.push(`t.user_id = ${pushParam(caller.id)}`);
@@ -313,7 +408,7 @@ async function handleQuery(caller: AuthUser | null, body: any) {
     let selectExpr = "t.*";
     let joinSql = "";
     if (table === "users" && selectSpec.includes("roles(")) {
-      selectExpr = "t.id, t.email, t.full_name, t.phone, t.is_active, t.activated_at, t.created_at, json_build_object('name', r.name) AS roles";
+      selectExpr = "t.id, t.email, t.full_name, t.phone, t.is_active, t.must_change_password, t.activated_at, t.created_at, json_build_object('name', r.name) AS roles";
       joinSql = "JOIN public.roles r ON r.id = t.role_id";
     } else if (table === "project_ideas" && selectSpec.includes("creator:")) {
       selectExpr = "t.*, CASE WHEN u.id IS NOT NULL THEN json_build_object('full_name', u.full_name) ELSE NULL END AS creator";
@@ -478,34 +573,53 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
 
     case "tpo_dashboard_stats": {
       if (role !== "tpo") throw new Error("Only the TPO can view dashboard stats");
+      const ed = parseEdition(args.p_edition);
       const [counts, byCat, regStats, appStats, monthly] = await Promise.all([
-        db.query(`SELECT
+        db.query(
+          `SELECT
           (SELECT count(*)::int FROM public.project_ideas) AS total_ideas,
           (SELECT count(*)::int FROM public.project_ideas WHERE status = 'PUBLISHED') AS published_ideas,
-          (SELECT count(*)::int FROM public.teams) AS total_teams,
-          (SELECT count(*)::int FROM public.student_profiles) AS total_students,
-          (SELECT count(DISTINCT mentor_id)::int FROM public.mentor_assignments WHERE status = 'ACTIVE') AS assigned_mentors,
+          (SELECT count(*)::int FROM public.teams WHERE edition_year = $1) AS total_teams,
+          (SELECT count(DISTINCT tm.student_id)::int FROM public.team_members tm JOIN public.teams t ON t.id = tm.team_id WHERE t.edition_year = $1) AS total_students,
+          (SELECT count(DISTINCT ma.mentor_id)::int FROM public.mentor_assignments ma JOIN public.teams t ON t.id = ma.team_id WHERE ma.status = 'ACTIVE' AND t.edition_year = $1) AS assigned_mentors,
           (SELECT count(*)::int FROM public.mentor_profiles WHERE is_active = true) AS total_mentors,
-          (SELECT count(*)::int FROM public.teams WHERE registration_status = 'PENDING') AS pending_registrations,
-          (SELECT count(*)::int FROM public.additional_member_requests WHERE status = 'PENDING') AS pending_member_requests,
-          (SELECT count(*)::int FROM public.teams WHERE registration_status = 'APPROVED' AND project_status IN ('NOT_STARTED','UNDER_REVIEW','MODIFICATIONS_REQUESTED')) AS pending_mentor_reviews,
-          (SELECT count(*)::int FROM public.teams WHERE project_status = 'MENTOR_APPROVED') AS awaiting_final,
-          (SELECT count(*)::int FROM public.teams WHERE project_status = 'FINAL_APPROVED') AS approved_projects,
-          (SELECT count(*)::int FROM public.teams t WHERE t.registration_status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM public.mentor_assignments ma WHERE ma.team_id = t.id AND ma.status = 'ACTIVE')) AS unassigned_teams`),
-        db.query(`SELECT pc.name, pc.slug,
+          (SELECT count(*)::int FROM public.teams WHERE edition_year = $1 AND registration_status = 'PENDING') AS pending_registrations,
+          (SELECT count(*)::int FROM public.additional_member_requests amr JOIN public.teams t ON t.id = amr.team_id WHERE amr.status = 'PENDING' AND t.edition_year = $1) AS pending_member_requests,
+          (SELECT count(*)::int FROM public.teams WHERE edition_year = $1 AND registration_status = 'APPROVED' AND project_status IN ('NOT_STARTED','UNDER_REVIEW','MODIFICATIONS_REQUESTED')) AS pending_mentor_reviews,
+          (SELECT count(*)::int FROM public.teams WHERE edition_year = $1 AND project_status = 'MENTOR_APPROVED') AS awaiting_final,
+          (SELECT count(*)::int FROM public.teams WHERE edition_year = $1 AND project_status = 'FINAL_APPROVED') AS approved_projects,
+          (SELECT count(*)::int FROM public.teams t WHERE t.edition_year = $1 AND t.registration_status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM public.mentor_assignments ma WHERE ma.team_id = t.id AND ma.status = 'ACTIVE')) AS unassigned_teams,
+          (SELECT count(*)::int FROM public.slot_positions WHERE edition_year = $1) AS placed_teams,
+          (SELECT count(*)::int FROM public.visitors WHERE edition_year = $1) AS total_visitors,
+          (SELECT count(*)::int FROM public.judges WHERE edition_year = $1 AND is_active = true) AS total_judges`,
+          [ed],
+        ),
+        db.query(
+          `SELECT pc.name, pc.slug,
           (SELECT count(*)::int FROM public.project_ideas pi WHERE pi.category_id = pc.id) AS ideas,
-          (SELECT count(*)::int FROM public.teams t JOIN public.project_ideas pi ON pi.id = t.project_id WHERE pi.category_id = pc.id) AS teams
-          FROM public.project_categories pc ORDER BY pc.sort_order`),
-        db.query(`SELECT s.status, count(t.id)::int AS count
+          (SELECT count(*)::int FROM public.teams t JOIN public.project_ideas pi ON pi.id = t.project_id WHERE pi.category_id = pc.id AND t.edition_year = $1) AS teams
+          FROM public.project_categories pc ORDER BY pc.sort_order`,
+          [ed],
+        ),
+        db.query(
+          `SELECT s.status, count(t.id)::int AS count
           FROM (VALUES ('PENDING'), ('APPROVED'), ('REJECTED')) AS s(status)
-          LEFT JOIN public.teams t ON t.registration_status = s.status GROUP BY s.status`),
-        db.query(`SELECT s.status, count(t.id)::int AS count
+          LEFT JOIN public.teams t ON t.registration_status = s.status AND t.edition_year = $1 GROUP BY s.status`,
+          [ed],
+        ),
+        db.query(
+          `SELECT s.status, count(t.id)::int AS count
           FROM (VALUES ('NOT_STARTED'), ('UNDER_REVIEW'), ('MODIFICATIONS_REQUESTED'), ('MENTOR_APPROVED'), ('FINAL_APPROVED'), ('REJECTED')) AS s(status)
-          LEFT JOIN public.teams t ON t.project_status = s.status GROUP BY s.status`),
-        db.query(`SELECT to_char(m, 'Mon') AS month, count(t.id)::int AS teams
+          LEFT JOIN public.teams t ON t.project_status = s.status AND t.edition_year = $1 GROUP BY s.status`,
+          [ed],
+        ),
+        db.query(
+          `SELECT to_char(m, 'Mon') AS month, count(t.id)::int AS teams
           FROM generate_series(date_trunc('month', now()) - interval '5 months', date_trunc('month', now()), interval '1 month') AS m
-          LEFT JOIN public.teams t ON date_trunc('month', t.submitted_at) = m
-          GROUP BY m ORDER BY m`),
+          LEFT JOIN public.teams t ON date_trunc('month', t.submitted_at) = m AND t.edition_year = $1
+          GROUP BY m ORDER BY m`,
+          [ed],
+        ),
       ]);
       return {
         ...counts.rows[0],
@@ -861,6 +975,858 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
       return null;
     }
 
+    // =========================================================================
+    // TECHMANJARI PHASE 2 RPCs
+    // =========================================================================
+
+    case "tpo_venue_overview": {
+      if (role !== "tpo") throw new Error("Only the TPO can manage venue allocations");
+      const ed = parseEdition(args.p_edition);
+      const [slotsRes, posRes, teamsRes] = await Promise.all([
+        db.query(`SELECT * FROM public.slots WHERE edition_year = $1 ORDER BY category_id, slot_number`, [ed]),
+        db.query(
+          `SELECT sp.*, s.code AS slot_code, s.category_id AS slot_category_id
+           FROM public.slot_positions sp
+           JOIN public.slots s ON s.id = sp.slot_id
+           WHERE sp.edition_year = $1
+           ORDER BY s.code, sp.position_number`,
+          [ed],
+        ),
+        db.query(`SELECT * FROM public.teams WHERE edition_year = $1 ORDER BY submitted_at ASC`, [ed]),
+      ]);
+      const teams = await hydrateTeams(teamsRes.rows);
+      const placedIds = new Set(posRes.rows.map((p: any) => p.team_id));
+      const unassigned_teams = teams.filter((t) => t.registration_status !== "REJECTED" && !placedIds.has(t.id));
+      const positions = posRes.rows.map((p: any) => ({
+        ...p,
+        location_code: fmtLoc(p.slot_code, p.position_number),
+        team: teams.find((t) => t.id === p.team_id) ?? null,
+      }));
+      return { edition_year: ed, slots: slotsRes.rows, positions, unassigned_teams };
+    }
+
+    case "tpo_assign_slot_position": {
+      if (role !== "tpo" || !caller) throw new Error("Only the TPO can allocate venue positions");
+      const ed = parseEdition(args.p_edition);
+      const slotId = String(args.p_slot_id ?? "");
+      const teamId = String(args.p_team_id ?? "");
+      let targetPos = args.p_position != null ? Number(args.p_position) : null;
+
+      const slotRes = await db.query(`SELECT * FROM public.slots WHERE id = $1`, [slotId]);
+      const slot = slotRes.rows[0];
+      if (!slot) throw new Error("Target slot not found");
+      if (Number(slot.edition_year) !== ed) throw new Error("Slot belongs to a different edition");
+
+      const teamRes = await db.query(
+        `SELECT t.*, pi.category_id FROM public.teams t JOIN public.project_ideas pi ON pi.id = t.project_id WHERE t.id = $1`,
+        [teamId],
+      );
+      const team = teamRes.rows[0];
+      if (!team) throw new Error("Team not found");
+      if (Number(team.edition_year) !== ed) throw new Error("Team belongs to a different edition");
+      if (team.registration_status === "REJECTED") throw new Error("Rejected teams cannot be allocated a venue position");
+      if (Number(team.category_id) !== Number(slot.category_id)) {
+        const teamCat = CATEGORIES.find((c) => c.id === Number(team.category_id))?.name ?? "different";
+        const slotCat = CATEGORIES.find((c) => c.id === Number(slot.category_id))?.name ?? "other";
+        throw new Error(`Category mismatch: ${teamCat} team "${team.name}" cannot be placed in ${slot.code} (${slotCat}).`);
+      }
+
+      const existingInSlot = await db.query(`SELECT * FROM public.slot_positions WHERE slot_id = $1 ORDER BY position_number`, [slotId]);
+      const teamCurrent = await db.query(`SELECT * FROM public.slot_positions WHERE edition_year = $1 AND team_id = $2`, [ed, teamId]);
+      const alreadyInSameSlot = teamCurrent.rows[0]?.slot_id === slotId;
+
+      if (!alreadyInSameSlot && existingInSlot.rows.length >= slot.capacity) {
+        throw new Error(`Slot ${slot.code} is full (10/10). Choose another slot or move a team first.`);
+      }
+
+      if (targetPos === null) {
+        const taken = new Set(existingInSlot.rows.map((r: any) => Number(r.position_number)));
+        for (let p = 1; p <= 10; p++) {
+          if (!taken.has(p)) {
+            targetPos = p;
+            break;
+          }
+        }
+        if (targetPos === null) throw new Error(`Slot ${slot.code} is full (10/10).`);
+      }
+
+      if (targetPos < 1 || targetPos > 10 || !Number.isInteger(targetPos)) {
+        throw new Error("Position must be between 1 and 10");
+      }
+
+      const occ = existingInSlot.rows.find((r: any) => Number(r.position_number) === targetPos);
+      if (occ) {
+        if (occ.team_id === teamId) return { location_code: fmtLoc(slot.code, targetPos) };
+        throw new Error(`Position ${fmtLoc(slot.code, targetPos)} is already occupied.`);
+      }
+
+      const client = await db.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(`DELETE FROM public.slot_positions WHERE edition_year = $1 AND team_id = $2`, [ed, teamId]);
+        await client.query(
+          `INSERT INTO public.slot_positions (edition_year, slot_id, position_number, team_id, assigned_by)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [ed, slotId, targetPos, teamId, caller.id],
+        );
+        await client.query("COMMIT");
+      } catch (e) {
+        await client.query("ROLLBACK");
+        throw e;
+      } finally {
+        client.release();
+      }
+      return { location_code: fmtLoc(slot.code, targetPos) };
+    }
+
+    case "tpo_swap_slot_positions": {
+      if (role !== "tpo") throw new Error("Only the TPO can swap positions");
+      const ed = parseEdition(args.p_edition);
+      const posAId = String(args.p_pos_a_id ?? "");
+      const posBId = String(args.p_pos_b_id ?? "");
+      if (posAId === posBId) throw new Error("Choose two different positions to swap");
+      const res = await db.query(
+        `SELECT sp.*, s.category_id, s.code AS slot_code
+         FROM public.slot_positions sp JOIN public.slots s ON s.id = sp.slot_id
+         WHERE sp.id IN ($1, $2) AND sp.edition_year = $3`,
+        [posAId, posBId, ed],
+      );
+      if (res.rows.length !== 2) throw new Error("Both positions must be occupied to swap");
+      const [a, b] = res.rows;
+      if (Number(a.category_id) !== Number(b.category_id)) {
+        throw new Error("Teams can only be swapped within the same category");
+      }
+      const client = await db.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(`DELETE FROM public.slot_positions WHERE id IN ($1, $2)`, [a.id, b.id]);
+        await client.query(
+          `INSERT INTO public.slot_positions (edition_year, slot_id, position_number, team_id, assigned_by)
+           VALUES ($1, $2, $3, $4, $5), ($1, $6, $7, $8, $5)`,
+          [ed, a.slot_id, a.position_number, b.team_id, caller!.id, b.slot_id, b.position_number, a.team_id],
+        );
+        await client.query("COMMIT");
+      } catch (e) {
+        await client.query("ROLLBACK");
+        throw e;
+      } finally {
+        client.release();
+      }
+      return { ok: true };
+    }
+
+    case "tpo_clear_slot_position": {
+      if (role !== "tpo") throw new Error("Only the TPO can clear positions");
+      await db.query(`DELETE FROM public.slot_positions WHERE id = $1`, [args.p_position_id]);
+      return { ok: true };
+    }
+
+    case "tpo_auto_assign_slots": {
+      if (role !== "tpo" || !caller) throw new Error("Only the TPO can auto-assign teams");
+      const ed = parseEdition(args.p_edition);
+      const [slotsRes, posRes, teamsRes] = await Promise.all([
+        db.query(`SELECT * FROM public.slots WHERE edition_year = $1 ORDER BY category_id, slot_number`, [ed]),
+        db.query(`SELECT slot_id, position_number, team_id FROM public.slot_positions WHERE edition_year = $1`, [ed]),
+        db.query(
+          `SELECT t.id, t.name, pi.category_id
+           FROM public.teams t JOIN public.project_ideas pi ON pi.id = t.project_id
+           WHERE t.edition_year = $1 AND t.registration_status <> 'REJECTED'
+           ORDER BY t.submitted_at ASC`,
+          [ed],
+        ),
+      ]);
+
+      const placedTeamIds = new Set(posRes.rows.map((p: any) => p.team_id));
+      const takenBySlot = new Map<string, Set<number>>();
+      for (const s of slotsRes.rows) takenBySlot.set(s.id, new Set());
+      for (const p of posRes.rows) takenBySlot.get(p.slot_id)?.add(Number(p.position_number));
+
+      let assigned = 0;
+      let skipped = 0;
+      const client = await db.connect();
+      try {
+        await client.query("BEGIN");
+        for (const team of teamsRes.rows) {
+          if (placedTeamIds.has(team.id)) continue;
+          const catSlots = slotsRes.rows.filter((s: any) => Number(s.category_id) === Number(team.category_id));
+          let placed = false;
+          for (const slot of catSlots) {
+            const taken = takenBySlot.get(slot.id)!;
+            if (taken.size >= slot.capacity) continue;
+            for (let pos = 1; pos <= 10; pos++) {
+              if (!taken.has(pos)) {
+                await client.query(
+                  `INSERT INTO public.slot_positions (edition_year, slot_id, position_number, team_id, assigned_by)
+                   VALUES ($1, $2, $3, $4, $5)`,
+                  [ed, slot.id, pos, team.id, caller.id],
+                );
+                taken.add(pos);
+                placedTeamIds.add(team.id);
+                assigned++;
+                placed = true;
+                break;
+              }
+            }
+            if (placed) break;
+          }
+          if (!placed) skipped++;
+        }
+        await client.query("COMMIT");
+      } catch (e) {
+        await client.query("ROLLBACK");
+        throw e;
+      } finally {
+        client.release();
+      }
+      return { assigned, skipped };
+    }
+
+    case "get_daily_upload_url": {
+      if (role !== "team_leader" || !caller) throw new Error("Only team leaders can upload daily images");
+      const day = Number(args.p_day);
+      if (![1, 2, 3, 4].includes(day)) throw new Error("Day must be between 1 and 4");
+
+      const tr = await db.query(`SELECT id, edition_year FROM public.teams WHERE leader_user_id = $1`, [caller.id]);
+      const team = tr.rows[0];
+      if (!team) throw new Error("No team linked to your account");
+
+      const cld = getCloudinaryConfig();
+      if (cld.configured) {
+        const folder = `techmanjari/${team.edition_year}/${team.id}/day-${day}`;
+        const signed = createCloudinarySignedParams(folder);
+        return { provider: "cloudinary", r2_enabled: false, upload_url: signed.uploadUrl, fields: signed.fields };
+      }
+
+      const r2 = getR2Config();
+      if (r2.configured) {
+        const key = `techmanjari/${team.edition_year}/${team.id}/day-${day}-${crypto.randomUUID()}.jpg`;
+        const { uploadUrl, publicUrl } = createR2PresignedPut(key, 300);
+        return { provider: "r2", r2_enabled: true, upload_url: uploadUrl, public_url: publicUrl, object_key: key };
+      }
+      return { provider: "postgres", r2_enabled: false };
+    }
+
+    case "team_upload_daily_image": {
+      if (role !== "team_leader" || !caller) throw new Error("Only team leaders can upload daily project images");
+      const day = Number(args.p_day);
+      if (![1, 2, 3, 4].includes(day)) throw new Error("Day must be between 1 and 4");
+
+      const tr = await db.query(
+        `SELECT t.id, t.name, t.edition_year, sp.position_number, s.code AS slot_code,
+                ma.mentor_id, mp.user_id AS mentor_user_id, mp.full_name AS mentor_name
+         FROM public.teams t
+         LEFT JOIN public.slot_positions sp ON sp.team_id = t.id
+         LEFT JOIN public.slots s ON s.id = sp.slot_id
+         LEFT JOIN public.mentor_assignments ma ON ma.team_id = t.id AND ma.status = 'ACTIVE'
+         LEFT JOIN public.mentor_profiles mp ON mp.id = ma.mentor_id
+         WHERE t.leader_user_id = $1`,
+        [caller.id],
+      );
+      const team = tr.rows[0];
+      if (!team) throw new Error("No team linked to your account");
+
+      const directUrl = args.p_image_url ? String(args.p_image_url).trim() : "";
+      const rawDataUrl = args.p_image_data ? String(args.p_image_data) : "";
+      let storedImageRef = "";
+
+      if (directUrl && /^https?:\/\//i.test(directUrl)) {
+        storedImageRef = directUrl;
+      } else if (rawDataUrl.startsWith("data:image/")) {
+        if (rawDataUrl.length > 2_500_000) throw new Error("Image is too large after compression (max 2MB)");
+        const cld = getCloudinaryConfig();
+        const r2 = getR2Config();
+        if (cld.configured) {
+          storedImageRef = await uploadDataUrlToCloudinary(rawDataUrl, `techmanjari/${team.edition_year}/${team.id}/day-${day}`);
+        } else if (r2.configured) {
+          const key = `techmanjari/${team.edition_year}/${team.id}/day-${day}-${crypto.randomUUID()}.jpg`;
+          storedImageRef = await uploadDataUrlToR2(rawDataUrl, key);
+        } else {
+          storedImageRef = rawDataUrl;
+        }
+      } else {
+        throw new Error("Please select a valid image file");
+      }
+
+      const ins = await db.query(
+        `INSERT INTO public.daily_uploads (edition_year, team_id, mentor_id, day_number, image_data, caption, uploaded_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        [team.edition_year, team.id, team.mentor_id ?? null, day, storedImageRef, args.p_caption ? String(args.p_caption).trim() : null, caller.id],
+      );
+      const loc = team.slot_code && team.position_number ? ` (${fmtLoc(team.slot_code, team.position_number)})` : "";
+      const mentorPhrase = team.mentor_name ? ` to Mentor ${team.mentor_name}` : "";
+      const msg = `Team ${team.name}${loc} uploaded Day ${day} image${mentorPhrase}.`;
+      await notifyTpos(`Day ${day} upload received`, msg, "info", "/tpo/daily-uploads");
+      if (team.mentor_user_id) {
+        await notifyUser(team.mentor_user_id, `Day ${day} image uploaded`, msg, "info", "/mentor/daily-uploads");
+      }
+      return ins.rows[0];
+    }
+
+    case "team_delete_daily_upload": {
+      if (role !== "team_leader" || !caller) throw new Error("Only team leaders can delete their uploads");
+      const r = await db.query(
+        `DELETE FROM public.daily_uploads du
+         USING public.teams t
+         WHERE du.id = $1 AND du.team_id = t.id AND t.leader_user_id = $2
+         RETURNING du.id`,
+        [args.p_upload_id, caller.id],
+      );
+      if (r.rowCount === 0) throw new Error("Upload not found");
+      return { ok: true };
+    }
+
+    case "get_daily_uploads_board": {
+      if (!caller) throw new Error("Not authenticated");
+      const ed = parseEdition(args.p_edition);
+      const page = Math.max(1, Number(args.p_page || 1));
+      const pageSize = Math.min(100, Math.max(1, Number(args.p_page_size || (role === "team_leader" ? 50 : 24))));
+      const dayFilter = args.p_day && args.p_day !== "all" ? Number(args.p_day) : null;
+      const catFilter = args.p_category && args.p_category !== "all" ? Number(args.p_category) : null;
+      const slotFilter = args.p_slot && args.p_slot !== "all" ? String(args.p_slot) : null;
+      const teamFilter = args.p_team && args.p_team !== "all" ? String(args.p_team) : null;
+      const searchFilter = args.p_search ? String(args.p_search).trim().toLowerCase() : "";
+
+      let teamFilterSql = `t.edition_year = $1 AND t.registration_status <> 'REJECTED'`;
+      const params: any[] = [ed];
+
+      if (role === "team_leader") {
+        teamFilterSql = `t.leader_user_id = $1`;
+        params[0] = caller.id;
+      } else if (role === "mentor") {
+        const ids = await mentorTeamIds(caller.id);
+        teamFilterSql = `t.edition_year = $1 AND t.id = ANY($2::uuid[])`;
+        params.push(ids);
+      } else if (role !== "tpo") {
+        throw new Error("Unauthorized");
+      }
+
+      const teamsRes = await db.query(
+        `SELECT t.id, t.name, t.registration_id, t.edition_year, t.registration_status,
+                pi.title AS project_title, pi.category_id,
+                sp.position_number, s.id AS slot_id, s.code AS slot_code,
+                mp.full_name AS mentor_name
+         FROM public.teams t
+         JOIN public.project_ideas pi ON pi.id = t.project_id
+         LEFT JOIN public.slot_positions sp ON sp.team_id = t.id
+         LEFT JOIN public.slots s ON s.id = sp.slot_id
+         LEFT JOIN public.mentor_assignments ma ON ma.team_id = t.id AND ma.status = 'ACTIVE'
+         LEFT JOIN public.mentor_profiles mp ON mp.id = ma.mentor_id
+         WHERE ${teamFilterSql}
+         ORDER BY s.code NULLS LAST, sp.position_number NULLS LAST, t.name ASC`,
+        params,
+      );
+
+      const allTeams = teamsRes.rows.map((t: any) => ({
+        ...t,
+        location_code: t.slot_code && t.position_number ? fmtLoc(t.slot_code, t.position_number) : null,
+      }));
+      const allTeamIds = allTeams.map((r: any) => r.id);
+
+      // Lightweight Day x Team counts (no image_data transferred!)
+      const countsRes = allTeamIds.length
+        ? await db.query(
+            `SELECT team_id, day_number, count(*)::int AS count
+             FROM public.daily_uploads
+             WHERE team_id = ANY($1::uuid[])
+             GROUP BY team_id, day_number`,
+            [allTeamIds],
+          )
+        : { rows: [] };
+
+      // Filter team IDs for paginated upload feed
+      const feedTeamIds = allTeams
+        .filter((t: any) => {
+          if (catFilter && Number(t.category_id) !== catFilter) return false;
+          if (slotFilter) {
+            if (slotFilter === "UNASSIGNED" && t.slot_code) return false;
+            if (slotFilter !== "UNASSIGNED" && t.slot_code !== slotFilter) return false;
+          }
+          if (teamFilter && t.id !== teamFilter) return false;
+          return true;
+        })
+        .map((t: any) => t.id);
+
+      let uploads: any[] = [];
+      let totalUploads = 0;
+      if (feedTeamIds.length > 0) {
+        const uWhere: string[] = [`du.team_id = ANY($1::uuid[])`];
+        const uParams: any[] = [feedTeamIds];
+        if (dayFilter) {
+          uParams.push(dayFilter);
+          uWhere.push(`du.day_number = $${uParams.length}`);
+        }
+        if (searchFilter) {
+          uParams.push(`%${searchFilter}%`);
+          const sp = `$${uParams.length}`;
+          uWhere.push(`(lower(t.name) LIKE ${sp} OR lower(coalesce(du.caption, '')) LIKE ${sp} OR lower(coalesce(mp.full_name, '')) LIKE ${sp} OR lower(coalesce(s.code, '')) LIKE ${sp})`);
+        }
+        const whereSql = uWhere.join(" AND ");
+        const cntRes = await db.query(
+          `SELECT count(*)::int AS c
+           FROM public.daily_uploads du
+           JOIN public.teams t ON t.id = du.team_id
+           LEFT JOIN public.slot_positions sp ON sp.team_id = t.id
+           LEFT JOIN public.slots s ON s.id = sp.slot_id
+           LEFT JOIN public.mentor_profiles mp ON mp.id = du.mentor_id
+           WHERE ${whereSql}`,
+          uParams,
+        );
+        totalUploads = cntRes.rows[0].c;
+
+        const offset = (page - 1) * pageSize;
+        uParams.push(pageSize, offset);
+        const feedRes = await db.query(
+          `SELECT du.*, mp.full_name AS mentor_name
+           FROM public.daily_uploads du
+           JOIN public.teams t ON t.id = du.team_id
+           LEFT JOIN public.slot_positions sp ON sp.team_id = t.id
+           LEFT JOIN public.slots s ON s.id = sp.slot_id
+           LEFT JOIN public.mentor_profiles mp ON mp.id = du.mentor_id
+           WHERE ${whereSql}
+           ORDER BY du.created_at DESC
+           LIMIT $${uParams.length - 1} OFFSET $${uParams.length}`,
+          uParams,
+        );
+        const teamMap = new Map(allTeams.map((t: any) => [t.id, t]));
+        uploads = feedRes.rows.map((u: any) => {
+          const t = teamMap.get(u.team_id);
+          return {
+            ...u,
+            team_name: t?.name ?? "",
+            registration_id: t?.registration_id ?? "",
+            category_id: t?.category_id,
+            slot_code: t?.slot_code ?? null,
+            location_code: t?.location_code ?? null,
+            mentor_name: u.mentor_name || t?.mentor_name || null,
+          };
+        });
+      }
+
+      return {
+        teams: allTeams,
+        cell_counts: countsRes.rows,
+        uploads,
+        total_uploads: totalUploads,
+        page,
+        pages: Math.max(1, Math.ceil(totalUploads / pageSize)),
+      };
+    }
+
+    case "register_visitor": {
+      const ed = parseEdition(args.edition_year);
+      const visitorType = args.visitor_type === "EXPERT" ? "EXPERT" : "GENERAL";
+      const subtype = visitorType === "EXPERT" ? (args.expert_subtype === "SCHOOL" ? "SCHOOL" : "TECHNICAL") : null;
+      const fullName = String(args.full_name ?? "").trim();
+      const mobile = String(args.mobile ?? "").trim();
+      const organization = visitorType === "EXPERT" ? String(args.organization ?? "").trim() : null;
+      const email = visitorType === "EXPERT" ? String(args.email ?? "").trim().toLowerCase() : null;
+      const studentCount = visitorType === "EXPERT" && subtype === "SCHOOL" ? Number(args.student_count ?? 1) : null;
+
+      if (fullName.length < 2) throw new Error("Full name is required");
+      if (!/^\+?[0-9][0-9 -]{6,16}$/.test(mobile)) throw new Error("Enter a valid mobile number");
+      if (visitorType === "EXPERT" && (!organization || organization.length < 2)) {
+        throw new Error(subtype === "SCHOOL" ? "School name is required" : "Office or company name is required");
+      }
+      if (visitorType === "EXPERT" && (!email || !/^\S+@\S+\.\S+$/.test(email))) {
+        throw new Error("Valid email is required for expert visitors");
+      }
+
+      const seqRes = await db.query(`SELECT nextval('public.visitor_code_seq')::text AS seq`);
+      const prefix = visitorType === "EXPERT" ? "EXP" : "VIS";
+      const visitorCode = `TM${String(ed).slice(-2)}-${prefix}-${seqRes.rows[0].seq.padStart(4, "0")}`;
+
+      const ins = await db.query(
+        `INSERT INTO public.visitors (edition_year, visitor_code, visitor_type, expert_subtype, full_name, organization, student_count, email, mobile)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+        [ed, visitorCode, visitorType, subtype, fullName, organization, studentCount, email, mobile],
+      );
+      if (email && process.env.SEND_VISITOR_EMAIL === "true") {
+        await deliverEmail(
+          email,
+          `TechManjari ${ed} Visitor Pass – ${visitorCode}`,
+          "visitor_pass",
+          [
+            `Hello ${fullName},`,
+            `Thank you for registering as an Expert Visitor for TechManjari ${ed}.`,
+            `Your Visitor ID is ${visitorCode}.`,
+          ],
+          { label: "Open Visitor Registration", url: `${appUrl}/visitor-register` },
+        );
+      }
+      return ins.rows[0];
+    }
+
+    case "tpo_list_visitors": {
+      if (role !== "tpo") throw new Error("Only the TPO can view visitors");
+      const ed = parseEdition(args.p_edition);
+      const res = await db.query(`SELECT * FROM public.visitors WHERE edition_year = $1 ORDER BY created_at DESC LIMIT 500`, [ed]);
+      return res.rows;
+    }
+
+    case "tpo_visitors_query": {
+      if (role !== "tpo") throw new Error("Only the TPO can view visitors");
+      const ed = parseEdition(args.p_edition);
+      const page = Math.max(1, Number(args.p_page || 1));
+      const pageSize = Math.min(200, Math.max(1, Number(args.p_page_size || 25)));
+      const typeFilter = String(args.p_type || "all");
+      const search = String(args.p_search || "").trim().toLowerCase();
+
+      const statsRes = await db.query(
+        `SELECT
+           count(*)::int AS total,
+           count(*) FILTER (WHERE visitor_type = 'EXPERT' AND expert_subtype = 'TECHNICAL')::int AS tech_count,
+           count(*) FILTER (WHERE visitor_type = 'EXPERT' AND expert_subtype = 'SCHOOL')::int AS school_count,
+           coalesce(sum(student_count) FILTER (WHERE visitor_type = 'EXPERT' AND expert_subtype = 'SCHOOL'), 0)::int AS school_students,
+           count(*) FILTER (WHERE visitor_type = 'GENERAL')::int AS general_count
+         FROM public.visitors WHERE edition_year = $1`,
+        [ed],
+      );
+
+      const where: string[] = [`edition_year = $1`];
+      const params: any[] = [ed];
+      if (typeFilter === "EXPERT_TECH") where.push(`visitor_type = 'EXPERT' AND expert_subtype = 'TECHNICAL'`);
+      else if (typeFilter === "EXPERT_SCHOOL") where.push(`visitor_type = 'EXPERT' AND expert_subtype = 'SCHOOL'`);
+      else if (typeFilter === "GENERAL") where.push(`visitor_type = 'GENERAL'`);
+      if (search) {
+        params.push(`%${search}%`);
+        const p = `$${params.length}`;
+        where.push(`(lower(full_name) LIKE ${p} OR lower(visitor_code) LIKE ${p} OR lower(coalesce(organization, '')) LIKE ${p} OR lower(mobile) LIKE ${p} OR lower(coalesce(email, '')) LIKE ${p})`);
+      }
+
+      const whereSql = where.join(" AND ");
+      const cntRes = await db.query(`SELECT count(*)::int AS c FROM public.visitors WHERE ${whereSql}`, params);
+      const total = cntRes.rows[0].c as number;
+      const offset = (page - 1) * pageSize;
+      params.push(pageSize, offset);
+      const rowsRes = await db.query(
+        `SELECT * FROM public.visitors WHERE ${whereSql} ORDER BY created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        params,
+      );
+
+      return {
+        rows: rowsRes.rows,
+        total,
+        page,
+        pages: Math.max(1, Math.ceil(total / pageSize)),
+        stats: statsRes.rows[0],
+      };
+    }
+
+    case "tpo_visitors_export_chunk": {
+      if (role !== "tpo") throw new Error("Only the TPO can export visitors");
+      const ed = parseEdition(args.p_edition);
+      const offset = Math.max(0, Number(args.p_offset || 0));
+      const limit = Math.min(2000, Math.max(1, Number(args.p_limit || 2000)));
+      const typeFilter = String(args.p_type || "all");
+      const search = String(args.p_search || "").trim().toLowerCase();
+
+      const where: string[] = [`edition_year = $1`];
+      const params: any[] = [ed];
+      if (typeFilter === "EXPERT_TECH") where.push(`visitor_type = 'EXPERT' AND expert_subtype = 'TECHNICAL'`);
+      else if (typeFilter === "EXPERT_SCHOOL") where.push(`visitor_type = 'EXPERT' AND expert_subtype = 'SCHOOL'`);
+      else if (typeFilter === "GENERAL") where.push(`visitor_type = 'GENERAL'`);
+      if (search) {
+        params.push(`%${search}%`);
+        const p = `$${params.length}`;
+        where.push(`(lower(full_name) LIKE ${p} OR lower(visitor_code) LIKE ${p} OR lower(coalesce(organization, '')) LIKE ${p} OR lower(mobile) LIKE ${p} OR lower(coalesce(email, '')) LIKE ${p})`);
+      }
+      params.push(limit, offset);
+      const rowsRes = await db.query(
+        `SELECT * FROM public.visitors WHERE ${where.join(" AND ")} ORDER BY created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        params,
+      );
+      return rowsRes.rows;
+    }
+
+    case "tpo_create_judge": {
+      if (role !== "tpo" || !caller) throw new Error("Only the TPO can create judges");
+      const ed = parseEdition(args.p_edition);
+      const fullName = String(args.p_full_name ?? "").trim();
+      const email = String(args.p_email ?? "").trim().toLowerCase();
+      const categoryId = Number(args.p_category_id);
+      if (fullName.length < 2) throw new Error("Judge name is required");
+      if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error("Enter a valid email");
+      if (![1, 2, 3, 4].includes(categoryId)) throw new Error("Select a valid category");
+
+      const dup = await db.query(`SELECT id FROM public.users WHERE lower(email) = $1`, [email]);
+      if (dup.rowCount && dup.rowCount > 0) throw new Error(`An account with email ${email} already exists`);
+
+      const tempPassword = generateTempPassword();
+      const hash = await bcrypt.hash(tempPassword, 10);
+      const catName = CATEGORIES.find((c) => c.id === categoryId)?.name ?? "";
+
+      const client = await db.connect();
+      let judge: any;
+      try {
+        await client.query("BEGIN");
+        const uRes = await client.query(
+          `INSERT INTO public.users (email, password_hash, full_name, role_id, phone, is_active, must_change_password, activated_at)
+           VALUES ($1, $2, $3, 4, $4, true, true, now()) RETURNING id`,
+          [email, hash, fullName, args.p_phone ? String(args.p_phone).trim() : null],
+        );
+        const jRes = await client.query(
+          `INSERT INTO public.judges (user_id, edition_year, full_name, email, phone, organization, designation, category_id, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+          [
+            uRes.rows[0].id,
+            ed,
+            fullName,
+            email,
+            args.p_phone ? String(args.p_phone).trim() : null,
+            args.p_organization ? String(args.p_organization).trim() : null,
+            args.p_designation ? String(args.p_designation).trim() : null,
+            categoryId,
+            caller.id,
+          ],
+        );
+        judge = jRes.rows[0];
+        await client.query("COMMIT");
+      } catch (e) {
+        await client.query("ROLLBACK");
+        throw e;
+      } finally {
+        client.release();
+      }
+
+      const emailRes = await deliverEmail(
+        email,
+        `TechManjari ${ed} Judge Login Credentials`,
+        "judge_credentials",
+        [
+          `Hello ${fullName},`,
+          `You have been appointed as a Judge for TechManjari ${ed} (${catName} category).`,
+          `Login URL: ${appUrl}/login`,
+          `Email: ${email}`,
+          `Temporary Password: ${tempPassword}`,
+          "You will be required to change this password on your first login.",
+        ],
+        { label: "Sign In to Judge Portal", url: `${appUrl}/login` },
+      );
+
+      return { judge, temp_password: tempPassword, email_sent: emailRes.sent };
+    }
+
+    case "tpo_set_judge_allocations": {
+      if (role !== "tpo") throw new Error("Only the TPO can allocate judges");
+      const judgeId = String(args.p_judge_id ?? "");
+      const slotIds: string[] = Array.isArray(args.p_slot_ids) ? args.p_slot_ids : [];
+      const teamIds: string[] = Array.isArray(args.p_team_ids) ? args.p_team_ids : [];
+
+      const jRes = await db.query(`SELECT * FROM public.judges WHERE id = $1`, [judgeId]);
+      const judge = jRes.rows[0];
+      if (!judge) throw new Error("Judge not found");
+
+      if (slotIds.length > 0) {
+        const sChk = await db.query(
+          `SELECT id, code, category_id, edition_year FROM public.slots WHERE id = ANY($1::uuid[])`,
+          [slotIds],
+        );
+        for (const s of sChk.rows) {
+          if (Number(s.edition_year) !== Number(judge.edition_year)) throw new Error(`Slot ${s.code} is not in edition ${judge.edition_year}`);
+          if (Number(s.category_id) !== Number(judge.category_id)) throw new Error(`Slot ${s.code} does not match the judge's category`);
+        }
+      }
+      if (teamIds.length > 0) {
+        const tChk = await db.query(
+          `SELECT t.id, t.name, t.edition_year, pi.category_id FROM public.teams t JOIN public.project_ideas pi ON pi.id = t.project_id WHERE t.id = ANY($1::uuid[])`,
+          [teamIds],
+        );
+        for (const t of tChk.rows) {
+          if (Number(t.edition_year) !== Number(judge.edition_year)) throw new Error(`Team ${t.name} is not in edition ${judge.edition_year}`);
+          if (Number(t.category_id) !== Number(judge.category_id)) throw new Error(`Team ${t.name} does not match the judge's category`);
+        }
+      }
+
+      const client = await db.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(`DELETE FROM public.judge_allocations WHERE judge_id = $1`, [judgeId]);
+        for (const sid of [...new Set(slotIds)]) {
+          await client.query(
+            `INSERT INTO public.judge_allocations (edition_year, judge_id, allocation_type, slot_id) VALUES ($1, $2, 'SLOT', $3)`,
+            [judge.edition_year, judgeId, sid],
+          );
+        }
+        for (const tid of [...new Set(teamIds)]) {
+          await client.query(
+            `INSERT INTO public.judge_allocations (edition_year, judge_id, allocation_type, team_id) VALUES ($1, $2, 'TEAM', $3)`,
+            [judge.edition_year, judgeId, tid],
+          );
+        }
+        await client.query("COMMIT");
+      } catch (e) {
+        await client.query("ROLLBACK");
+        throw e;
+      } finally {
+        client.release();
+      }
+      return { ok: true };
+    }
+
+    case "tpo_list_judges": {
+      if (role !== "tpo") throw new Error("Only the TPO can manage judges");
+      const ed = parseEdition(args.p_edition);
+      const [judgesRes, allocRes, posRes, scoresRes] = await Promise.all([
+        db.query(
+          `SELECT j.*, u.must_change_password FROM public.judges j
+           JOIN public.users u ON u.id = j.user_id
+           WHERE j.edition_year = $1 ORDER BY j.created_at DESC`,
+          [ed],
+        ),
+        db.query(
+          `SELECT ja.*, s.code AS slot_code, t.name AS team_name
+           FROM public.judge_allocations ja
+           LEFT JOIN public.slots s ON s.id = ja.slot_id
+           LEFT JOIN public.teams t ON t.id = ja.team_id
+           WHERE ja.edition_year = $1`,
+          [ed],
+        ),
+        db.query(`SELECT slot_id, team_id FROM public.slot_positions WHERE edition_year = $1`, [ed]),
+        db.query(`SELECT judge_id, team_id, status FROM public.scores WHERE edition_year = $1`, [ed]),
+      ]);
+
+      return judgesRes.rows.map((j: any) => {
+        const allocs = allocRes.rows.filter((a: any) => a.judge_id === j.id);
+        const assignedTeams = new Set<string>();
+        for (const a of allocs) {
+          if (a.allocation_type === "TEAM" && a.team_id) assignedTeams.add(a.team_id);
+          if (a.allocation_type === "SLOT" && a.slot_id) {
+            posRes.rows.filter((p: any) => p.slot_id === a.slot_id).forEach((p: any) => assignedTeams.add(p.team_id));
+          }
+        }
+        const submittedCount = scoresRes.rows.filter((s: any) => s.judge_id === j.id && s.status === "SUBMITTED" && assignedTeams.has(s.team_id)).length;
+        return {
+          ...j,
+          allocations: allocs,
+          assigned_team_count: assignedTeams.size,
+          scored_team_count: submittedCount,
+        };
+      });
+    }
+
+    case "tpo_toggle_judge_active": {
+      if (role !== "tpo") throw new Error("Only the TPO can update judges");
+      const active = Boolean(args.p_active);
+      const r = await db.query(`UPDATE public.judges SET is_active = $2 WHERE id = $1 RETURNING user_id`, [args.p_judge_id, active]);
+      if (r.rows[0]?.user_id) {
+        await db.query(`UPDATE public.users SET is_active = $2 WHERE id = $1`, [r.rows[0].user_id, active]);
+      }
+      return { ok: true };
+    }
+
+    case "judge_dashboard_data": {
+      if (role !== "judge" || !caller) throw new Error("Only judges can access the Judge Portal");
+      const ctx = await judgeContext(caller.id);
+      if (!ctx.judge) throw new Error("Judge profile not found or inactive");
+
+      const [allocRes, teamsRes, scoresRes] = await Promise.all([
+        db.query(
+          `SELECT ja.*, s.code AS slot_code, s.slot_number
+           FROM public.judge_allocations ja
+           LEFT JOIN public.slots s ON s.id = ja.slot_id
+           WHERE ja.judge_id = $1
+           ORDER BY s.slot_number NULLS LAST`,
+          [ctx.judge.id],
+        ),
+        ctx.teamIds.length
+          ? db.query(`SELECT * FROM public.teams WHERE id = ANY($1::uuid[])`, [ctx.teamIds])
+          : Promise.resolve({ rows: [] }),
+        db.query(`SELECT * FROM public.scores WHERE judge_id = $1`, [ctx.judge.id]),
+      ]);
+      const teams = await hydrateTeams(teamsRes.rows);
+      return {
+        judge: ctx.judge,
+        allocations: allocRes.rows,
+        teams,
+        scores: scoresRes.rows,
+      };
+    }
+
+    case "judge_save_score": {
+      if (role !== "judge" || !caller) throw new Error("Only judges can submit scores");
+      const ctx = await judgeContext(caller.id);
+      if (!ctx.judge) throw new Error("Judge profile not found or inactive");
+      const teamId = String(args.p_team_id ?? "");
+      if (!ctx.teamIds.includes(teamId)) throw new Error("This team is not allocated to you");
+
+      const existing = await db.query(`SELECT * FROM public.scores WHERE judge_id = $1 AND team_id = $2`, [ctx.judge.id, teamId]);
+      if (existing.rows[0]?.is_locked) {
+        throw new Error("Scores are locked after submission. Ask the TPO to unlock them if a revision is needed.");
+      }
+
+      const nums = [args.p_looks, args.p_technical, args.p_communication, args.p_innovation, args.p_impact].map(Number);
+      if (nums.some((n) => Number.isNaN(n) || n < 0 || n > 10)) {
+        throw new Error("Each criterion score must be between 0 and 10");
+      }
+      const submit = Boolean(args.p_submit);
+      const status = submit ? "SUBMITTED" : "DRAFT";
+      const remarks = args.p_remarks ? String(args.p_remarks).trim() : null;
+
+      const r = await db.query(
+        `INSERT INTO public.scores
+           (edition_year, judge_id, team_id, looks_score, technical_score, communication_score, innovation_score, impact_score, remarks, status, is_locked, submitted_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $11 THEN now() ELSE NULL END)
+         ON CONFLICT (judge_id, team_id) DO UPDATE SET
+           looks_score = EXCLUDED.looks_score,
+           technical_score = EXCLUDED.technical_score,
+           communication_score = EXCLUDED.communication_score,
+           innovation_score = EXCLUDED.innovation_score,
+           impact_score = EXCLUDED.impact_score,
+           remarks = EXCLUDED.remarks,
+           status = EXCLUDED.status,
+           is_locked = EXCLUDED.is_locked,
+           submitted_at = CASE WHEN EXCLUDED.is_locked THEN COALESCE(public.scores.submitted_at, now()) ELSE NULL END
+         RETURNING *`,
+        [ctx.judge.edition_year, ctx.judge.id, teamId, nums[0], nums[1], nums[2], nums[3], nums[4], remarks, status, submit],
+      );
+
+      if (submit) {
+        const tr = await db.query(`SELECT name FROM public.teams WHERE id = $1`, [teamId]);
+        const tName = tr.rows[0]?.name ?? "Team";
+        await notifyTpos("Judge score submitted", `${ctx.judge.full_name} submitted final score (${r.rows[0].total_score}/50) for ${tName}.`, "success", "/tpo/marksheet");
+      }
+      return r.rows[0];
+    }
+
+    case "tpo_unlock_score": {
+      if (role !== "tpo" || !caller) throw new Error("Only the TPO can unlock submitted scores");
+      const r = await db.query(
+        `UPDATE public.scores SET is_locked = false, status = 'DRAFT', unlocked_at = now(), unlocked_by = $2
+         WHERE id = $1 RETURNING *`,
+        [args.p_score_id, caller.id],
+      );
+      if (r.rowCount === 0) throw new Error("Score record not found");
+      return r.rows[0];
+    }
+
+    case "tpo_marksheet_data": {
+      if (role !== "tpo") throw new Error("Only the TPO can view the Marksheet Portal");
+      const ed = parseEdition(args.p_edition);
+      const [teamsRes, slotsRes, judgesRes, allocRes, scoresRes] = await Promise.all([
+        db.query(`SELECT * FROM public.teams WHERE edition_year = $1 AND registration_status <> 'REJECTED' ORDER BY name ASC`, [ed]),
+        db.query(`SELECT * FROM public.slots WHERE edition_year = $1 ORDER BY category_id, slot_number`, [ed]),
+        db.query(`SELECT id, full_name, category_id, organization, designation FROM public.judges WHERE edition_year = $1`, [ed]),
+        db.query(`SELECT * FROM public.judge_allocations WHERE edition_year = $1`, [ed]),
+        db.query(
+          `SELECT s.*, j.full_name AS judge_name
+           FROM public.scores s
+           JOIN public.judges j ON j.id = s.judge_id
+           WHERE s.edition_year = $1
+           ORDER BY s.updated_at DESC`,
+          [ed],
+        ),
+      ]);
+      const teams = await hydrateTeams(teamsRes.rows);
+      return {
+        edition_year: ed,
+        teams,
+        slots: slotsRes.rows,
+        judges: judgesRes.rows,
+        allocations: allocRes.rows,
+        scores: scoresRes.rows,
+      };
+    }
+
     default:
       throw new Error(`Unknown RPC: ${fn}`);
   }
@@ -899,9 +1865,10 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
       );
       leaderUserId = uRes.rows[0].id;
 
+      const editionYear = parseEdition(body.edition_year);
       const tRes = await client.query(
-        `INSERT INTO public.teams (name, project_id, leader_user_id) VALUES ($1, $2, $3) RETURNING id, registration_id`,
-        [teamName, projectId, leaderUserId],
+        `INSERT INTO public.teams (name, project_id, leader_user_id, edition_year) VALUES ($1, $2, $3, $4) RETURNING id, registration_id`,
+        [teamName, projectId, leaderUserId, editionYear],
       );
       teamId = tRes.rows[0].id;
       registrationId = tRes.rows[0].registration_id;
@@ -1102,11 +2069,15 @@ export async function handleNeonApiRequest(
 
   if (cleanPath === "/status" && method === "GET") {
     const smtp = getSmtpConfig();
+    const r2 = getR2Config();
+    const cld = getCloudinaryConfig();
     return {
       status: 200,
       body: {
         neonConfigured: Boolean(process.env.DATABASE_URL?.trim()),
         emailConfigured: smtp.configured,
+        r2Configured: r2.configured,
+        cloudinaryConfigured: cld.configured,
         categories: CATEGORIES.length,
       },
     };
@@ -1140,7 +2111,7 @@ export async function handleNeonApiRequest(
         status: 200,
         body: {
           token,
-          user: { id: u.id, email: u.email, full_name: u.full_name, phone: u.phone, is_active: u.is_active, activated_at: u.activated_at, created_at: u.created_at, role },
+          user: { id: u.id, email: u.email, full_name: u.full_name, phone: u.phone, is_active: u.is_active, must_change_password: Boolean(u.must_change_password), activated_at: u.activated_at, created_at: u.created_at, role },
         },
       };
     }
@@ -1148,7 +2119,7 @@ export async function handleNeonApiRequest(
     if (cleanPath === "/auth/update-password" && method === "POST") {
       if (!caller) return { status: 401, body: { error: "Not authenticated" } };
       const hash = await bcrypt.hash(String(body?.password ?? ""), 10);
-      await getPool().query(`UPDATE public.users SET password_hash = $2, activated_at = COALESCE(activated_at, now()) WHERE id = $1`, [caller.id, hash]);
+      await getPool().query(`UPDATE public.users SET password_hash = $2, must_change_password = false, activated_at = COALESCE(activated_at, now()) WHERE id = $1`, [caller.id, hash]);
       return { status: 200, body: { ok: true } };
     }
 

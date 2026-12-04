@@ -1,18 +1,22 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { ChevronDown, Globe, LogOut, Menu, UserCircle, X, type LucideIcon } from "lucide-react";
+import { Calendar, ChevronDown, Globe, LogOut, Menu, UserCircle, X, type LucideIcon } from "lucide-react";
 import { Logo } from "@/components/common/Logo";
 import { NotificationBell } from "@/components/common/NotificationBell";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ROLE_LABEL, useAuth } from "@/contexts/AuthContext";
+import { useEdition } from "@/contexts/EditionContext";
+import { EDITIONS, EVENT_NAME } from "@/lib/constants";
 import { cn } from "@/lib/utils";
+import type { EditionYear } from "@/types/database";
 
 export interface NavItem { to: string; label: string; icon: LucideIcon; end?: boolean; badge?: number }
 
-export function PortalLayout({ base, title, nav, accent = "royal" }: { base: string; title: string; nav: NavItem[]; accent?: "royal" | "teal" | "violet" }) {
+export function PortalLayout({ base, title, nav, accent = "royal" }: { base: string; title: string; nav: NavItem[]; accent?: "royal" | "teal" | "violet" | "amber" }) {
   const { profile, signOut } = useAuth();
+  const { edition, setEdition } = useEdition();
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
@@ -20,10 +24,10 @@ export function PortalLayout({ base, title, nav, accent = "royal" }: { base: str
 
   const logout = async () => {
     await signOut();
-    navigate(`${base}/login`, { replace: true });
+    navigate("/login", { replace: true });
   };
 
-  const accentCls = { royal: "bg-royal", teal: "bg-teal", violet: "bg-violet-500" }[accent];
+  const accentCls = { royal: "bg-royal", teal: "bg-teal", violet: "bg-violet-500", amber: "bg-amber-500" }[accent];
 
   const sidebar = (
     <div className="flex h-full flex-col">
@@ -57,7 +61,7 @@ export function PortalLayout({ base, title, nav, accent = "royal" }: { base: str
 
   return (
     <div className="min-h-screen bg-background">
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 bg-navy lg:block">{sidebar}</aside>
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 bg-navy lg:block print:hidden">{sidebar}</aside>
       {open && (
         <div className="fixed inset-0 z-50 lg:hidden">
           <div className="absolute inset-0 bg-navy-900/60" onClick={() => setOpen(false)} />
@@ -68,10 +72,24 @@ export function PortalLayout({ base, title, nav, accent = "royal" }: { base: str
         </div>
       )}
 
-      <div className="lg:pl-64">
-        <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b bg-white/90 px-4 backdrop-blur sm:px-6">
+      <div className="lg:pl-64 print:pl-0">
+        <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b bg-white/90 px-4 backdrop-blur sm:px-6 print:hidden">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setOpen(true)} aria-label="Open menu"><Menu /></Button>
           <p className="hidden text-sm font-semibold text-slate-500 sm:block">{title}</p>
+          {base === "/tpo" && (
+            <div className="flex items-center gap-1.5 rounded-lg border bg-slate-50 px-2 py-1">
+              <Calendar className="h-3.5 w-3.5 text-royal" />
+              <span className="hidden text-xs font-medium text-slate-500 sm:inline">{EVENT_NAME}</span>
+              <select
+                aria-label="Select TechManjari Edition"
+                value={edition}
+                onChange={(e) => setEdition(Number(e.target.value) as EditionYear)}
+                className="bg-transparent text-xs font-bold text-navy focus:outline-none"
+              >
+                {EDITIONS.map((yr) => <option key={yr} value={yr}>{yr}</option>)}
+              </select>
+            </div>
+          )}
           <div className="ml-auto flex items-center gap-1.5">
             <Button asChild variant="ghost" size="sm" className="hidden sm:inline-flex"><Link to="/ideas"><Globe /> Public portal</Link></Button>
             <NotificationBell allLink={`${base}/notifications`} />
@@ -98,7 +116,7 @@ export function PortalLayout({ base, title, nav, accent = "royal" }: { base: str
             </DropdownMenu>
           </div>
         </header>
-        <main className="page-enter p-4 sm:p-6 lg:p-8"><Outlet /></main>
+        <main className="page-enter p-4 sm:p-6 lg:p-8 print:p-0"><Outlet /></main>
       </div>
     </div>
   );

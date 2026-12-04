@@ -1,11 +1,12 @@
 import { Link } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { ArrowRight, BadgeCheck, ClipboardCheck, GraduationCap, Hourglass, Lightbulb, MessageSquareText, Plus, UserPlus, Users } from "lucide-react";
+import { ArrowRight, Award, BadgeCheck, Hourglass, Lightbulb, MapPin, MessageSquareText, Plus, Ticket, UserPlus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ErrorState, PageHeader, StatCard, StatusBadge } from "@/components/common/misc";
+import { ErrorState, LocationBadge, PageHeader, StatCard, StatusBadge } from "@/components/common/misc";
 import { useAuth } from "@/contexts/AuthContext";
+import { useEdition } from "@/contexts/EditionContext";
 import { rpc } from "@/lib/supabase";
 import { fetchTeams, leaderOf } from "@/lib/queries";
 import { useQuery } from "@/hooks/useQuery";
@@ -16,6 +17,7 @@ interface Stats {
   total_ideas: number; published_ideas: number; total_teams: number; total_students: number; assigned_mentors: number;
   total_mentors: number; pending_registrations: number; pending_member_requests: number; pending_mentor_reviews: number;
   awaiting_final: number; approved_projects: number; unassigned_teams: number;
+  placed_teams?: number; total_visitors?: number; total_judges?: number;
   by_category: { name: string; slug: string; ideas: number; teams: number }[];
   registration_stats: { status: string; count: number }[];
   approval_stats: { status: string; count: number }[];
@@ -29,15 +31,17 @@ const axis = { stroke: "#94A3B8", fontSize: 12, tickLine: false, axisLine: false
 
 export default function TpoDashboard() {
   const { profile } = useAuth();
-  const stats = useQuery(() => rpc<Stats>("tpo_dashboard_stats"));
-  const teams = useQuery(fetchTeams);
+  const { edition } = useEdition();
+  const stats = useQuery(() => rpc<Stats>("tpo_dashboard_stats", { p_edition: edition }), [edition]);
+  const teams = useQuery(() => fetchTeams(edition), [edition]);
   const s = stats.data;
   const recent = (teams.data ?? []).slice(0, 5);
 
   return (
     <div>
-      <PageHeader title={`Welcome, ${profile?.full_name.split(" ")[0] ?? "TPO"}`} description="Overview of ideas, teams, mentors and approvals."
+      <PageHeader title={`Welcome, ${profile?.full_name.split(" ")[0] ?? "TPO"}`} description={`TechManjari ${edition} · Overview of ideas, teams, venue slots, mentors, judges and visitors.`}
         actions={<>
+          <Button asChild variant="outline"><Link to="/tpo/venue"><MapPin /> Floor Plan</Link></Button>
           <Button asChild variant="outline"><Link to="/tpo/mentors/new"><UserPlus /> Add Mentor</Link></Button>
           <Button asChild><Link to="/tpo/ideas/new"><Plus /> Create Idea</Link></Button>
         </>} />
@@ -46,13 +50,13 @@ export default function TpoDashboard() {
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Total Project Ideas" value={s?.total_ideas} hint={`${s?.published_ideas ?? 0} published`} icon={Lightbulb} tone="royal" to="/tpo/ideas" loading={stats.loading} />
-        <StatCard label="Total Registered Teams" value={s?.total_teams} icon={Users} tone="teal" to="/tpo/teams" loading={stats.loading} />
-        <StatCard label="Total Students" value={s?.total_students} icon={GraduationCap} tone="navy" loading={stats.loading} />
-        <StatCard label="Total Assigned Mentors" value={s?.assigned_mentors} hint={`${s?.total_mentors ?? 0} active mentors`} icon={MessageSquareText} tone="violet" to="/tpo/mentors" loading={stats.loading} />
-        <StatCard label="Pending Team Registrations" value={s?.pending_registrations} icon={Hourglass} tone="amber" to="/tpo/teams?status=PENDING" loading={stats.loading} />
-        <StatCard label="Pending Mentor Reviews" value={s?.pending_mentor_reviews} hint={`${s?.unassigned_teams ?? 0} teams need a mentor`} icon={ClipboardCheck} tone="slate" to="/tpo/assign-mentors" loading={stats.loading} />
-        <StatCard label="Awaiting Final Approval" value={s?.awaiting_final} icon={BadgeCheck} tone="rose" to="/tpo/final-approvals" loading={stats.loading} />
-        <StatCard label="Approved Projects" value={s?.approved_projects} icon={BadgeCheck} tone="emerald" loading={stats.loading} />
+        <StatCard label={`Teams (${edition})`} value={s?.total_teams} hint={`${s?.placed_teams ?? 0} placed on floor`} icon={Users} tone="teal" to="/tpo/teams" loading={stats.loading} />
+        <StatCard label="Venue Slots Filled" value={`${s?.placed_teams ?? 0} / 320`} hint="32 slots · max 10 per slot" icon={MapPin} tone="navy" to="/tpo/venue" loading={stats.loading} />
+        <StatCard label="Active Judges" value={s?.total_judges} hint="View marksheet & rankings" icon={Award} tone="violet" to="/tpo/judges" loading={stats.loading} />
+        <StatCard label="Pending Registrations" value={s?.pending_registrations} icon={Hourglass} tone="amber" to="/tpo/teams?status=PENDING" loading={stats.loading} />
+        <StatCard label="Assigned Mentors" value={s?.assigned_mentors} hint={`${s?.total_mentors ?? 0} active · ${s?.unassigned_teams ?? 0} teams need mentor`} icon={MessageSquareText} tone="slate" to="/tpo/assign-mentors" loading={stats.loading} />
+        <StatCard label="Registered Visitors" value={s?.total_visitors} hint="Expert & General passes" icon={Ticket} tone="rose" to="/tpo/visitors" loading={stats.loading} />
+        <StatCard label="Final Approved Projects" value={s?.approved_projects} hint={`${s?.awaiting_final ?? 0} awaiting final`} icon={BadgeCheck} tone="emerald" to="/tpo/final-approvals" loading={stats.loading} />
       </div>
 
       {!!s?.pending_member_requests && (
@@ -122,6 +126,7 @@ export default function TpoDashboard() {
                 <p className="font-semibold text-slate-800">{t.name} <span className="font-mono text-xs font-normal text-slate-400">{t.registration_id}</span></p>
                 <p className="truncate text-sm text-slate-500">{t.project?.title} · {leaderOf(t)?.student.full_name}</p>
               </div>
+              <LocationBadge location={t.slot_position?.location_code} />
               <span className="text-xs text-slate-400">{fmtDate(t.submitted_at)}</span>
               <StatusBadge status={t.registration_status} />
             </Link>

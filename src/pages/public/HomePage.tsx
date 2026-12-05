@@ -35,6 +35,7 @@ interface PublicStats {
   mentors: number;
   approved: number;
   by_category: { slug: string; count: number }[];
+  registered_idea_ids?: string[];
 }
 
 const STEPS = [
@@ -345,7 +346,9 @@ export default function HomePage() {
         </div>
         {featured.loading ? <CardGridSkeleton /> : featured.data?.length ? (
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {featured.data.map((i) => <IdeaCard key={i.id} idea={i} />)}
+            {featured.data.map((i) => (
+              <IdeaCard key={i.id} idea={i} registered={stats.data?.registered_idea_ids?.includes(i.id)} />
+            ))}
           </div>
         ) : (
           <EmptyState icon={Lightbulb} title="No published ideas yet" description="The TPO will publish project ideas soon. Check back shortly." />

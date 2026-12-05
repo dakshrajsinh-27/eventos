@@ -6,7 +6,7 @@ import { CardGridSkeleton, EmptyState, ErrorState, FilterChips, Pagination, Sear
 import { Select } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { CATEGORIES, categoryBySlug } from "@/lib/constants";
-import { supabase } from "@/lib/supabase";
+import { supabase, rpc } from "@/lib/supabase";
 import { unwrap, useQuery } from "@/hooks/useQuery";
 import { useTable } from "@/hooks/useTable";
 import type { ProjectIdea } from "@/types/database";
@@ -16,6 +16,8 @@ export default function ExploreIdeasPage() {
   const navigate = useNavigate();
   const category = categoryBySlug(slug);
   const ideas = useQuery(async () => unwrap(await supabase.from("project_ideas").select("*").eq("status", "PUBLISHED")) as ProjectIdea[]);
+  const registeredQuery = useQuery(() => rpc<string[]>("get_registered_idea_ids"));
+  const registeredSet = useMemo(() => new Set(registeredQuery.data ?? []), [registeredQuery.data]);
 
   const filter = useMemo(() => (i: ProjectIdea) => (category ? i.category_id === category.id : true), [category]);
   const t = useTable(ideas.data, {
@@ -68,7 +70,9 @@ export default function ExploreIdeasPage() {
             action={<Button asChild variant="outline"><Link to="/ideas" onClick={() => t.setSearch("")}>Clear filters</Link></Button>} />
         ) : (
           <>
-            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">{t.rows.map((i) => <IdeaCard key={i.id} idea={i} />)}</div>
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {t.rows.map((i) => <IdeaCard key={i.id} idea={i} registered={registeredSet.has(i.id)} />)}
+            </div>
             <div className="mt-6 rounded-xl border bg-white"><Pagination page={t.page} pages={t.pages} total={t.total} onPage={t.setPage} /></div>
           </>
         )}

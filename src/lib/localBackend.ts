@@ -1378,7 +1378,11 @@ export async function localRpc<T = unknown>(fn: string, args: Record<string, any
 
   switch (fn) {
     case "get_public_stats": {
+      const ed = parseEdition(args.p_edition);
       const pubIdeas = db.project_ideas.filter((i) => i.status === "PUBLISHED");
+      const regIds = Array.from(
+        new Set(db.teams.filter((t) => t.edition_year === ed && t.registration_status !== "REJECTED").map((t) => t.project_id)),
+      );
       return {
         ideas: pubIdeas.length,
         teams: db.teams.length,
@@ -1389,7 +1393,15 @@ export async function localRpc<T = unknown>(fn: string, args: Record<string, any
           slug: c.slug,
           count: pubIdeas.filter((i) => i.category_id === c.id).length,
         })),
+        registered_idea_ids: regIds,
       } as T;
+    }
+
+    case "get_registered_idea_ids": {
+      const ed = parseEdition(args.p_edition);
+      return Array.from(
+        new Set(db.teams.filter((t) => t.edition_year === ed && t.registration_status !== "REJECTED").map((t) => t.project_id)),
+      ) as T;
     }
 
     case "check_enrollment_available": {
@@ -2439,8 +2451,12 @@ export async function localCallFunction<T = unknown>(name: string, body: Record<
     if (db.teams.some((t) => t.name.toLowerCase() === teamName.toLowerCase())) {
       throw new Error("This team name is already taken");
     }
+    const editionYear = parseEdition(body.edition_year);
     const idea = db.project_ideas.find((i) => i.id === body.project_id && i.status === "PUBLISHED");
     if (!idea) throw new Error("Selected project idea is not available");
+    if (db.teams.some((t) => t.project_id === idea.id && t.edition_year === editionYear && t.registration_status !== "REJECTED")) {
+      throw new Error("This project idea is already registered by another team for this edition");
+    }
     const members = Array.isArray(body.members) ? body.members : [];
     if (members.length > 4) throw new Error("A team can have at most 5 members including the leader");
 
@@ -2476,7 +2492,6 @@ export async function localCallFunction<T = unknown>(name: string, body: Record<
     });
 
     const teamId = uid();
-    const editionYear = parseEdition(body.edition_year);
     const regId = `IH-${editionYear}-0${db.nextRegSeq++}`;
     db.teams.unshift({
       id: teamId,

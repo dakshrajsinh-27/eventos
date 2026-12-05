@@ -33,6 +33,8 @@ export default function TeamRegistrationPage() {
 
   const ideas = useQuery(async () =>
     unwrap(await supabase.from("project_ideas").select("*").eq("status", "PUBLISHED").order("title")) as ProjectIdea[]);
+  const registeredQuery = useQuery(() => rpc<string[]>("get_registered_idea_ids", { p_edition: editionYear }), [editionYear]);
+  const registeredSet = useMemo(() => new Set(registeredQuery.data ?? []), [registeredQuery.data]);
 
   const form = useForm<TeamRegistrationForm>({
     resolver: zodResolver(teamRegistrationSchema),
@@ -45,10 +47,16 @@ export default function TeamRegistrationPage() {
   const projectId = watch("project_id");
   const selected = ideas.data?.find((i) => i.id === projectId);
 
-  // skip the selection step when arriving from "Register for This Idea"
+  // skip the selection step when arriving from "Register for This Idea" (unless already registered)
   useEffect(() => {
-    if (ideas.data && params.get("idea") && ideas.data.some((i) => i.id === params.get("idea"))) setStep(1);
-  }, [ideas.data, params]);
+    const paramId = params.get("idea");
+    if (!ideas.data || !registeredQuery.data || !paramId) return;
+    if (registeredSet.has(paramId)) {
+      toast.error("This project idea is already registered. Please select another available idea.");
+      return;
+    }
+    if (ideas.data.some((i) => i.id === paramId)) setStep(1);
+  }, [ideas.data, registeredQuery.data, registeredSet, params]);
 
   const filteredIdeas = useMemo(() => {
     const q = ideaSearch.toLowerCase();
@@ -136,18 +144,36 @@ export default function TeamRegistrationPage() {
                   <div className="mt-5"><EmptyState icon={Lightbulb} title="No published ideas found" /></div>
                 ) : (
                   <div className="mt-5 grid max-h-[28rem] gap-3 overflow-y-auto pr-1 scrollbar-thin sm:grid-cols-2">
-                    {filteredIdeas.map((idea) => (
-                      <label key={idea.id} className={cn("cursor-pointer rounded-xl border-2 p-4 transition-all hover:border-royal/50",
-                        projectId === idea.id ? "border-royal bg-royal-50/50" : "border-slate-200 bg-white")}>
-                        <input type="radio" value={idea.id} {...register("project_id")} className="sr-only" />
-                        <div className="flex items-start justify-between gap-2">
-                          <CategoryBadge categoryId={idea.category_id} />
-                          {projectId === idea.id && <span className="flex h-5 w-5 items-center justify-center rounded-full bg-royal text-white"><Check className="h-3 w-3" /></span>}
-                        </div>
-                        <p className="mt-2 font-semibold text-navy">{idea.title}</p>
-                        <p className="mt-1 line-clamp-2 text-sm text-slate-500">{idea.abstract}</p>
-                      </label>
-                    ))}
+                    {filteredIdeas.map((idea) => {
+                      const isTaken = registeredSet.has(idea.id);
+                      return (
+                        <label
+                          key={idea.id}
+                          className={cn(
+                            "rounded-xl border-2 p-4 transition-all",
+                            isTaken
+                              ? "cursor-not-allowed border-slate-200 bg-[#E9E8EF]/60 opacity-70"
+                              : projectId === idea.id
+                                ? "cursor-pointer border-royal bg-royal-50/50"
+                                : "cursor-pointer border-slate-200 bg-white hover:border-royal/50",
+                          )}
+                        >
+                          <input type="radio" value={idea.id} disabled={isTaken} {...register("project_id")} className="sr-only" />
+                          <div className="flex items-start justify-between gap-2">
+                            <CategoryBadge categoryId={idea.category_id} />
+                            {isTaken ? (
+                              <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                Registered
+                              </span>
+                            ) : (
+                              projectId === idea.id && <span className="flex h-5 w-5 items-center justify-center rounded-full bg-royal text-white"><Check className="h-3 w-3" /></span>
+                            )}
+                          </div>
+                          <p className="mt-2 font-semibold text-navy">{idea.title}</p>
+                          <p className="mt-1 line-clamp-2 text-sm text-slate-500">{idea.abstract}</p>
+                        </label>
+                      );
+                    })}
                   </div>
                 )}
                 <FieldError message={errors.project_id?.message} />

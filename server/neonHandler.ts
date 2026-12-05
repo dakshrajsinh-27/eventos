@@ -546,13 +546,15 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
 
   switch (fn) {
     case "get_public_stats": {
-      const [ideas, teams, students, mentors, approved, byCat] = await Promise.all([
+      const ed = parseEdition(args.p_edition);
+      const [ideas, teams, students, mentors, approved, byCat, regIdeas] = await Promise.all([
         db.query(`SELECT count(*)::int AS c FROM public.project_ideas WHERE status = 'PUBLISHED'`),
         db.query(`SELECT count(*)::int AS c FROM public.teams`),
         db.query(`SELECT count(*)::int AS c FROM public.student_profiles`),
         db.query(`SELECT count(*)::int AS c FROM public.mentor_profiles WHERE is_active = true`),
         db.query(`SELECT count(*)::int AS c FROM public.teams WHERE project_status = 'FINAL_APPROVED'`),
         db.query(`SELECT pc.slug, count(pi.id)::int AS count FROM public.project_categories pc LEFT JOIN public.project_ideas pi ON pi.category_id = pc.id AND pi.status = 'PUBLISHED' GROUP BY pc.id, pc.slug ORDER BY pc.sort_order`),
+        db.query(`SELECT DISTINCT project_id FROM public.teams WHERE edition_year = $1 AND registration_status <> 'REJECTED'`, [ed]),
       ]);
       return {
         ideas: ideas.rows[0].c,
@@ -561,7 +563,17 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
         mentors: mentors.rows[0].c,
         approved: approved.rows[0].c,
         by_category: byCat.rows,
+        registered_idea_ids: regIdeas.rows.map((r: { project_id: string }) => r.project_id),
       };
+    }
+
+    case "get_registered_idea_ids": {
+      const ed = parseEdition(args.p_edition);
+      const r = await db.query(
+        `SELECT DISTINCT project_id FROM public.teams WHERE edition_year = $1 AND registration_status <> 'REJECTED'`,
+        [ed],
+      );
+      return r.rows.map((row: { project_id: string }) => row.project_id);
     }
 
     case "check_enrollment_available": {
@@ -1880,9 +1892,18 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
     if (teamName.length < 3) throw new Error("Team name must be at least 3 characters");
     if (members.length > 4) throw new Error("A team can have at most 5 members including the leader");
 
+    const editionYear = parseEdition(body.edition_year);
     const ideaRes = await db.query(`SELECT id, title FROM public.project_ideas WHERE id = $1 AND status = 'PUBLISHED'`, [projectId]);
     if (ideaRes.rowCount === 0) throw new Error("Selected project idea is not available");
     const idea = ideaRes.rows[0];
+
+    const alreadyTaken = await db.query(
+      `SELECT 1 FROM public.teams WHERE project_id = $1 AND edition_year = $2 AND registration_status <> 'REJECTED' LIMIT 1`,
+      [projectId, editionYear],
+    );
+    if ((alreadyTaken.rowCount ?? 0) > 0) {
+      throw new Error("This project idea is already registered by another team for this edition");
+    }
 
     const leaderEmail = String(leader.email).trim().toLowerCase();
     const token = crypto.randomBytes(24).toString("hex");
@@ -1901,7 +1922,6 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
       );
       leaderUserId = uRes.rows[0].id;
 
-      const editionYear = parseEdition(body.edition_year);
       const tRes = await client.query(
         `INSERT INTO public.teams (name, project_id, leader_user_id, edition_year) VALUES ($1, $2, $3, $4) RETURNING id, registration_id`,
         [teamName, projectId, leaderUserId, editionYear],

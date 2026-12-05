@@ -69,9 +69,9 @@ export function PublicLayout() {
       <footer className="bg-navy text-slate-300">
         <div className="container grid gap-10 py-14 md:grid-cols-4">
           <div className="md:col-span-2">
-            <Logo light subtitle="Ideas · Teams · Mentorship" />
+            <Logo light subtitle="Science & Tech Fest · GMIU" />
             <p className="mt-4 max-w-sm text-sm leading-relaxed text-slate-400">
-              The innovation management platform of {COLLEGE_NAME}. Discover project ideas, form teams, get mentored and take your concepts to final approval.
+              The official TechManjari 2k27 portal of {COLLEGE_NAME}. Discover project ideas, form teams, get mentored, exhibit across 4 days and earn judge rankings.
             </p>
           </div>
           <div>
@@ -93,7 +93,7 @@ export function PublicLayout() {
         <div className="border-t border-white/10">
           <div className="container flex flex-col gap-2 py-5 text-xs text-slate-500 sm:flex-row sm:justify-between">
             <span>© {new Date().getFullYear()} {COLLEGE_NAME}. All rights reserved.</span>
-            <span>TechManjari · Innovate Hub</span>
+            <span>TechManjari 2k27 · Gyanmanjari Innovative University</span>
           </div>
         </div>
       </footer>

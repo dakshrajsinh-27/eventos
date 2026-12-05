@@ -12,7 +12,7 @@ export default function LoginChooserPage() {
   return (
     <div className="container max-w-4xl py-16">
       <div className="text-center">
-        <h1 className="text-3xl font-extrabold tracking-tight text-navy">Sign in to Innovate Hub</h1>
+        <h1 className="text-3xl font-extrabold tracking-tight text-navy">Sign in to TechManjari 2k27</h1>
         <p className="mt-2 text-slate-500">Choose your portal. Visitors can explore ideas without signing in.</p>
       </div>
       <div className="mt-10 grid gap-5 md:grid-cols-3">

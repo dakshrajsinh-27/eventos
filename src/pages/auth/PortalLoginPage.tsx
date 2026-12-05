@@ -88,7 +88,7 @@ export default function PortalLoginPage({ role }: { role?: RoleName }) {
   return (
     <div className="grid min-h-screen lg:grid-cols-2">
       <div className="hero-grid relative hidden flex-col justify-between bg-navy p-12 text-white lg:flex">
-        <Logo light subtitle="TechManjari · Innovation Platform" />
+        <Logo light subtitle="GMIU Science & Tech Fest" />
         <div>
           <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/10"><cfg.icon className="h-7 w-7 text-teal" /></span>
           <h2 className="mt-6 text-3xl font-extrabold leading-tight">{cfg.side}</h2>

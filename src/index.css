@@ -35,15 +35,55 @@
   .page-enter { @apply animate-fade-up; }
   .hero-grid {
     background-image:
-      radial-gradient(circle at 20% 10%, rgba(37, 99, 235, .35), transparent 40%),
-      radial-gradient(circle at 85% 30%, rgba(20, 184, 166, .28), transparent 40%),
-      linear-gradient(rgba(255,255,255,.05) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255,255,255,.05) 1px, transparent 1px);
-    background-size: auto, auto, 40px 40px, 40px 40px;
+      radial-gradient(circle at 18% 15%, rgba(14, 165, 233, .32), transparent 42%),
+      radial-gradient(circle at 82% 28%, rgba(236, 72, 153, .28), transparent 42%),
+      radial-gradient(circle at 50% 85%, rgba(20, 184, 166, .20), transparent 45%),
+      linear-gradient(rgba(255,255,255,.045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,.045) 1px, transparent 1px);
+    background-size: auto, auto, auto, 42px 42px, 42px 42px;
+  }
+  .perspective-stage {
+    perspective: 1200px;
+    transform-style: preserve-3d;
+  }
+  .text-3d-glow {
+    text-shadow:
+      0 2px 0 rgba(15, 23, 42, 0.55),
+      0 6px 24px rgba(14, 165, 233, 0.35);
   }
 }
 
+@keyframes floatSlow {
+  0%, 100% { transform: translateY(0px) translateZ(0px); }
+  50% { transform: translateY(-12px) translateZ(16px); }
+}
+
+@keyframes floatReverse {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(10px); }
+}
+
+@keyframes orbitSpin {
+  0% { transform: rotateX(68deg) rotateZ(0deg); }
+  100% { transform: rotateX(68deg) rotateZ(360deg); }
+}
+
+@keyframes orbitSpinReverse {
+  0% { transform: rotateX(62deg) rotateY(16deg) rotateZ(360deg); }
+  100% { transform: rotateX(62deg) rotateY(16deg) rotateZ(0deg); }
+}
+
+@keyframes gridDrift {
+  0% { background-position: 0 0, 0 0, 0 0, 0 0, 0 0; }
+  100% { background-position: 0 0, 0 0, 0 0, 42px 42px, 42px 42px; }
+}
+
 @layer utilities {
+  .animate-float-slow { animation: floatSlow 5.5s ease-in-out infinite; }
+  .animate-float-reverse { animation: floatReverse 6.5s ease-in-out infinite; }
+  .animate-orbit-spin { animation: orbitSpin 16s linear infinite; }
+  .animate-orbit-spin-rev { animation: orbitSpinReverse 22s linear infinite; }
+  .animate-grid-drift { animation: gridDrift 18s linear infinite; }
   .scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
   .scrollbar-thin::-webkit-scrollbar-thumb { @apply bg-slate-300 rounded-full; }
 }

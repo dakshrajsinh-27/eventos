@@ -861,7 +861,7 @@ function buildEmailHtml(subject: string, lines: string[], cta?: { label: string;
   const button = cta
     ? `<p style="margin:24px 0"><a href="${esc(cta.url)}" style="background:#2563EB;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600;display:inline-block">${esc(cta.label)}</a></p>`
     : "";
-  const html = `<!doctype html><html><body style="margin:0;background:#F8FAFC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0f172a"><div style="max-width:560px;margin:24px auto;background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden"><div style="background:#14213D;padding:18px 24px;color:#fff;font-weight:700;font-size:17px">INNOVATE HUB</div><div style="padding:24px"><h2 style="margin:0 0 14px;font-size:18px">${esc(subject)}</h2><div style="font-size:14px;line-height:1.6;color:#334155">${body}</div>${button}</div></div></body></html>`;
+  const html = `<!doctype html><html><body style="margin:0;background:#F8FAFC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0f172a"><div style="max-width:560px;margin:24px auto;background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden"><div style="background:#14213D;padding:18px 24px;color:#fff;font-weight:700;font-size:17px">TECHMANJARI 2k27</div><div style="padding:24px"><h2 style="margin:0 0 14px;font-size:18px">${esc(subject)}</h2><div style="font-size:14px;line-height:1.6;color:#334155">${body}</div>${button}</div></div></body></html>`;
   const text = `${subject}\n\n${lines.join("\n")}${cta ? `\n\n${cta.label}: ${cta.url}` : ""}`;
   return { html, text };
 }
@@ -2619,11 +2619,11 @@ export async function localCallFunction<T = unknown>(name: string, body: Record<
       queueEmail(
         db,
         mentor.official_email,
-        "Innovate Hub – Mentor Portal Invitation",
+        "TechManjari 2k27 – Mentor Portal Invitation",
         "mentor_invite",
         [
           `Hello ${mentor.full_name},`,
-          "You have been added as a faculty mentor on Innovate Hub.",
+          "You have been added as a faculty mentor for TechManjari 2k27.",
           `Sign in with your email (${mentor.official_email}) and default password: ${LOCAL_DEFAULT_PASSWORD}`,
         ],
         { label: "Open Mentor Login", url: mentorLoginUrl },
@@ -2698,7 +2698,7 @@ export function createLocalSupabaseClient() {
       async resetPasswordForEmail(email: string) {
         await ensureReady();
         const db = readDB();
-        queueEmail(db, email.trim().toLowerCase(), "Innovate Hub – Password Reset", "password_reset");
+        queueEmail(db, email.trim().toLowerCase(), "TechManjari 2k27 – Password Reset", "password_reset");
         await flushQueuedEmails(db);
         await writeDB(db);
         return { data: {}, error: null };

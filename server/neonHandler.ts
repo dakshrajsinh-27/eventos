@@ -2163,7 +2163,7 @@ export async function handleNeonApiRequest(
         await getPool().query(`UPDATE public.users SET reset_token = $2, reset_expires_at = now() + interval '1 hour' WHERE id = $1`, [res.rows[0].id, token]);
         await deliverEmail(
           email,
-          "Reset your Innovate Hub password",
+          "Reset your TechManjari 2k27 password",
           "password_reset",
           [`Hi ${res.rows[0].full_name},`, "Click the button below to set a new password. This link expires in 1 hour."],
           { label: "Reset Password", url: `${siteUrl(origin)}/reset-password?token=${token}` },

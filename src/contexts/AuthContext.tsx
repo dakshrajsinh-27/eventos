@@ -73,7 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const p = await loadProfile(data.user.id);
     if (!p) {
       await supabase.auth.signOut();
-      throw new Error("This account is not registered on Innovate Hub");
+      throw new Error("This account is not registered on TechManjari 2k27");
     }
     if (!p.is_active) {
       await supabase.auth.signOut();

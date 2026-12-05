@@ -671,7 +671,7 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
 
     case "mark_account_activated": {
       if (!caller) throw new Error("Not authenticated");
-      await db.query(`UPDATE public.users SET activated_at = COALESCE(activated_at, now()) WHERE id = $1`, [caller.id]);
+      await db.query(`UPDATE public.users SET activated_at = COALESCE(activated_at, now()), must_change_password = false WHERE id = $1`, [caller.id]);
       if (caller.role === "mentor") {
         await db.query(`UPDATE public.mentor_profiles SET account_status = 'ACTIVE' WHERE user_id = $1`, [caller.id]);
       }
@@ -2045,8 +2045,8 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
     try {
       await client.query("BEGIN");
       const uRes = await client.query(
-        `INSERT INTO public.users (email, password_hash, full_name, role_id, phone, reset_token, reset_expires_at)
-         VALUES ($1, $2, $3, 2, $4, $5, now() + interval '7 days') RETURNING id`,
+        `INSERT INTO public.users (email, password_hash, full_name, role_id, phone, must_change_password, reset_token, reset_expires_at)
+         VALUES ($1, $2, $3, 2, $4, true, $5, now() + interval '7 days') RETURNING id`,
         [leaderEmail, tempHash, String(leader.full_name).trim(), String(leader.contact_number).trim(), token],
       );
       leaderUserId = uRes.rows[0].id;
@@ -2126,9 +2126,9 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
         inviteToken = crypto.randomBytes(24).toString("hex");
         const tempHash = await bcrypt.hash(process.env.DEMO_PASSWORD?.trim() || "ChangeMe@2026", 10);
         const uRes = await db.query(
-          `INSERT INTO public.users (email, password_hash, full_name, role_id, phone, reset_token, reset_expires_at)
-           VALUES ($1, $2, $3, 3, $4, $5, now() + interval '7 days')
-           ON CONFLICT (lower(email)) DO UPDATE SET reset_token = EXCLUDED.reset_token, reset_expires_at = EXCLUDED.reset_expires_at
+          `INSERT INTO public.users (email, password_hash, full_name, role_id, phone, must_change_password, reset_token, reset_expires_at)
+           VALUES ($1, $2, $3, 3, $4, true, $5, now() + interval '7 days')
+           ON CONFLICT (lower(email)) DO UPDATE SET reset_token = EXCLUDED.reset_token, reset_expires_at = EXCLUDED.reset_expires_at, must_change_password = CASE WHEN public.users.activated_at IS NULL THEN true ELSE public.users.must_change_password END
            RETURNING id`,
           [mentor.official_email.toLowerCase(), tempHash, mentor.full_name, mentor.contact_number, inviteToken],
         );
@@ -2176,15 +2176,15 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
       let mentorUserId = mentor.user_id as string | null;
       if (!mentorUserId) {
         const uRes = await db.query(
-          `INSERT INTO public.users (email, password_hash, full_name, role_id, phone, reset_token, reset_expires_at)
-           VALUES ($1, $2, $3, 3, $4, $5, now() + interval '7 days')
-           ON CONFLICT (lower(email)) DO UPDATE SET reset_token = EXCLUDED.reset_token, reset_expires_at = EXCLUDED.reset_expires_at
+          `INSERT INTO public.users (email, password_hash, full_name, role_id, phone, must_change_password, reset_token, reset_expires_at)
+           VALUES ($1, $2, $3, 3, $4, true, $5, now() + interval '7 days')
+           ON CONFLICT (lower(email)) DO UPDATE SET reset_token = EXCLUDED.reset_token, reset_expires_at = EXCLUDED.reset_expires_at, must_change_password = CASE WHEN public.users.activated_at IS NULL THEN true ELSE public.users.must_change_password END
            RETURNING id`,
           [mentor.official_email.toLowerCase(), tempHash, mentor.full_name, mentor.contact_number, inviteToken],
         );
         mentorUserId = uRes.rows[0].id;
       } else {
-        await db.query(`UPDATE public.users SET reset_token = $2, reset_expires_at = now() + interval '7 days' WHERE id = $1`, [mentorUserId, inviteToken]);
+        await db.query(`UPDATE public.users SET reset_token = $2, reset_expires_at = now() + interval '7 days', must_change_password = CASE WHEN activated_at IS NULL THEN true ELSE must_change_password END WHERE id = $1`, [mentorUserId, inviteToken]);
       }
       await db.query(`UPDATE public.mentor_profiles SET user_id = $2, account_status = 'INVITED', invited_at = now() WHERE id = $1`, [mentor.id, mentorUserId]);
 
@@ -2334,7 +2334,7 @@ export async function handleNeonApiRequest(
       if (!u) return { status: 400, body: { error: "This secure link has already been used or has expired." } };
       const hash = await bcrypt.hash(password, 10);
       await getPool().query(
-        `UPDATE public.users SET password_hash = $2, activated_at = COALESCE(activated_at, now()), reset_token = NULL, reset_expires_at = NULL WHERE id = $1`,
+        `UPDATE public.users SET password_hash = $2, must_change_password = false, activated_at = COALESCE(activated_at, now()), reset_token = NULL, reset_expires_at = NULL WHERE id = $1`,
         [u.id, hash],
       );
       if (u.role === "mentor") {

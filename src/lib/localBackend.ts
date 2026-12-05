@@ -1417,6 +1417,7 @@ export async function localRpc<T = unknown>(fn: string, args: Record<string, any
     case "mark_account_activated": {
       if (!user) throw new Error("Not authenticated");
       user.activated_at = user.activated_at ?? nowIso();
+      user.must_change_password = false;
       if (user.role_id === 3) {
         const m = db.mentor_profiles.find((x) => x.user_id === user.id);
         if (m) m.account_status = "ACTIVE";
@@ -2516,6 +2517,7 @@ export async function localCallFunction<T = unknown>(name: string, body: Record<
       phone: String(body.leader.contact_number).trim(),
       role_id: 2,
       is_active: true,
+      must_change_password: true,
       activated_at: ts,
       created_at: ts,
     });
@@ -2652,6 +2654,7 @@ export async function localCallFunction<T = unknown>(name: string, body: Record<
           phone: mentor.contact_number,
           role_id: 3,
           is_active: true,
+          must_change_password: true,
           activated_at: nowIso(),
           created_at: nowIso(),
         });

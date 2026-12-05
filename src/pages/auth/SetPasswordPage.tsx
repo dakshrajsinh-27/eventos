@@ -67,7 +67,7 @@ export default function SetPasswordPage({ mode }: { mode: "activate" | "reset" |
   const title = mode === "activate"
     ? "Activate your account"
     : mode === "first-login"
-      ? "Change your temporary password"
+      ? (profile?.must_change_password ? "Change your temporary password" : "Change your password")
       : "Set a new password";
 
   return (

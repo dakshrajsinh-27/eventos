@@ -55,6 +55,7 @@ export default function PortalLoginPage({ role }: { role?: RoleName }) {
   const navigate = useNavigate();
   const from = (useLocation().state as { from?: string } | null)?.from;
   const [show, setShow] = useState(false);
+  const [changePwAfterLogin, setChangePwAfterLogin] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [demoTab, setDemoTab] = useState<RoleName>(role ?? "tpo");
   const [backendMode, setBackendMode] = useState<BackendMode>(isSupabaseConfigured ? "supabase" : "local");
@@ -73,7 +74,7 @@ export default function PortalLoginPage({ role }: { role?: RoleName }) {
     try {
       const p = await signIn(email, password, role);
       toast.success(`Welcome back, ${p.full_name.split(" ")[0]}! (${ROLE_LABEL[p.role]})`);
-      if (p.must_change_password) {
+      if (p.must_change_password || changePwAfterLogin) {
         navigate("/change-password", { replace: true });
         return;
       }
@@ -185,6 +186,15 @@ export default function PortalLoginPage({ role }: { role?: RoleName }) {
                 </button>
               </div>
               <FieldError message={errors.password?.message} />
+              <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-xs text-slate-600 select-none">
+                <input
+                  type="checkbox"
+                  checked={changePwAfterLogin}
+                  onChange={(e) => setChangePwAfterLogin(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 accent-[#F47735]"
+                />
+                Change password after signing in
+              </label>
             </div>
             <Button type="submit" className="w-full" size="lg" loading={isSubmitting}><LogIn /> Sign in</Button>
           </form>

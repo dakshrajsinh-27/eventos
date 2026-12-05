@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { Component, lazy, Suspense, type ComponentType, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Toaster } from "sonner";
 import {
@@ -12,57 +12,102 @@ import { PortalLayout, type NavItem } from "@/components/layout/PortalLayout";
 import { RequireRole } from "@/components/layout/RequireRole";
 import { LoadingScreen } from "@/components/common/misc";
 
+/** Auto-reloads once on stale Vite chunk errors after a fresh deployment so routes never render blank. */
+function lazyRetry<T extends ComponentType<any>>(factory: () => Promise<{ default: T }>) {
+  return lazy(async () => {
+    try {
+      return await factory();
+    } catch (err) {
+      if (typeof window !== "undefined") {
+        const key = "tm_chunk_reload_at";
+        const last = Number(window.sessionStorage.getItem(key) || 0);
+        if (Date.now() - last > 10_000) {
+          window.sessionStorage.setItem(key, String(Date.now()));
+          window.location.reload();
+          return new Promise<never>(() => {});
+        }
+      }
+      throw err;
+    }
+  });
+}
+
+class RouteErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="flex min-h-screen flex-col items-center justify-center bg-[#F8F7F5] p-6 text-center text-[#172B65]">
+          <h1 className="font-display text-2xl font-bold">Page updated or failed to load</h1>
+          <p className="mt-2 max-w-md text-sm text-slate-600">{this.state.error.message}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="mt-5 rounded-xl bg-[#F47735] px-5 py-2.5 text-sm font-semibold text-white shadow hover:bg-[#172B65]"
+          >
+            Reload Page
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 // public
-const HomePage = lazy(() => import("@/pages/public/HomePage"));
-const ExploreIdeasPage = lazy(() => import("@/pages/public/ExploreIdeasPage"));
-const IdeaDetailsPage = lazy(() => import("@/pages/public/IdeaDetailsPage"));
-const TeamRegistrationPage = lazy(() => import("@/pages/public/TeamRegistrationPage"));
-const RegistrationSuccessPage = lazy(() => import("@/pages/public/RegistrationSuccessPage"));
-const VisitorRegistrationPage = lazy(() => import("@/pages/public/VisitorRegistrationPage"));
-const VerifyPassPage = lazy(() => import("@/pages/public/VerifyPassPage"));
+const HomePage = lazyRetry(() => import("@/pages/public/HomePage"));
+const ExploreIdeasPage = lazyRetry(() => import("@/pages/public/ExploreIdeasPage"));
+const IdeaDetailsPage = lazyRetry(() => import("@/pages/public/IdeaDetailsPage"));
+const TeamRegistrationPage = lazyRetry(() => import("@/pages/public/TeamRegistrationPage"));
+const RegistrationSuccessPage = lazyRetry(() => import("@/pages/public/RegistrationSuccessPage"));
+const VisitorRegistrationPage = lazyRetry(() => import("@/pages/public/VisitorRegistrationPage"));
+const VerifyPassPage = lazyRetry(() => import("@/pages/public/VerifyPassPage"));
 // auth
-const PortalLoginPage = lazy(() => import("@/pages/auth/PortalLoginPage"));
-const SetPasswordPage = lazy(() => import("@/pages/auth/SetPasswordPage"));
+const PortalLoginPage = lazyRetry(() => import("@/pages/auth/PortalLoginPage"));
+const SetPasswordPage = lazyRetry(() => import("@/pages/auth/SetPasswordPage"));
 // shared
-const NotificationsPage = lazy(() => import("@/pages/shared/NotificationsPage"));
-const ProfilePage = lazy(() => import("@/pages/shared/ProfilePage"));
-const NotFoundPage = lazy(() => import("@/pages/shared/NotFoundPage"));
+const NotificationsPage = lazyRetry(() => import("@/pages/shared/NotificationsPage"));
+const ProfilePage = lazyRetry(() => import("@/pages/shared/ProfilePage"));
+const NotFoundPage = lazyRetry(() => import("@/pages/shared/NotFoundPage"));
 // tpo
-const TpoDashboard = lazy(() => import("@/pages/tpo/TpoDashboard"));
-const ManageIdeasPage = lazy(() => import("@/pages/tpo/ManageIdeasPage"));
-const IdeaFormPage = lazy(() => import("@/pages/tpo/IdeaFormPage"));
-const RegisteredTeamsPage = lazy(() => import("@/pages/tpo/RegisteredTeamsPage"));
-const TeamDetailsPage = lazy(() => import("@/pages/tpo/TeamDetailsPage"));
-const MemberRequestsPage = lazy(() => import("@/pages/tpo/MemberRequestsPage"));
-const MentorsPage = lazy(() => import("@/pages/tpo/MentorsPage"));
-const MentorFormPage = lazy(() => import("@/pages/tpo/MentorFormPage"));
-const AssignMentorsPage = lazy(() => import("@/pages/tpo/AssignMentorsPage"));
-const FinalApprovalsPage = lazy(() => import("@/pages/tpo/FinalApprovalsPage"));
-const EmailLogPage = lazy(() => import("@/pages/tpo/EmailLogPage"));
-const VenueFloorPlanPage = lazy(() => import("@/pages/tpo/VenueFloorPlanPage"));
-const TpoDailyUploadsPage = lazy(() => import("@/pages/tpo/TpoDailyUploadsPage"));
-const TpoVisitorsPage = lazy(() => import("@/pages/tpo/TpoVisitorsPage"));
-const TpoJudgesPage = lazy(() => import("@/pages/tpo/TpoJudgesPage"));
-const TpoMarksheetPage = lazy(() => import("@/pages/tpo/TpoMarksheetPage"));
+const TpoDashboard = lazyRetry(() => import("@/pages/tpo/TpoDashboard"));
+const ManageIdeasPage = lazyRetry(() => import("@/pages/tpo/ManageIdeasPage"));
+const IdeaFormPage = lazyRetry(() => import("@/pages/tpo/IdeaFormPage"));
+const RegisteredTeamsPage = lazyRetry(() => import("@/pages/tpo/RegisteredTeamsPage"));
+const TeamDetailsPage = lazyRetry(() => import("@/pages/tpo/TeamDetailsPage"));
+const MemberRequestsPage = lazyRetry(() => import("@/pages/tpo/MemberRequestsPage"));
+const MentorsPage = lazyRetry(() => import("@/pages/tpo/MentorsPage"));
+const MentorFormPage = lazyRetry(() => import("@/pages/tpo/MentorFormPage"));
+const AssignMentorsPage = lazyRetry(() => import("@/pages/tpo/AssignMentorsPage"));
+const FinalApprovalsPage = lazyRetry(() => import("@/pages/tpo/FinalApprovalsPage"));
+const EmailLogPage = lazyRetry(() => import("@/pages/tpo/EmailLogPage"));
+const VenueFloorPlanPage = lazyRetry(() => import("@/pages/tpo/VenueFloorPlanPage"));
+const TpoDailyUploadsPage = lazyRetry(() => import("@/pages/tpo/TpoDailyUploadsPage"));
+const TpoVisitorsPage = lazyRetry(() => import("@/pages/tpo/TpoVisitorsPage"));
+const TpoJudgesPage = lazyRetry(() => import("@/pages/tpo/TpoJudgesPage"));
+const TpoMarksheetPage = lazyRetry(() => import("@/pages/tpo/TpoMarksheetPage"));
 // team
-const TeamDashboard = lazy(() => import("@/pages/team/TeamDashboard"));
-const MyTeamPage = lazy(() => import("@/pages/team/MyTeamPage"));
-const MyProjectPage = lazy(() => import("@/pages/team/MyProjectPage"));
-const MentorDetailsPage = lazy(() => import("@/pages/team/MentorDetailsPage"));
-const ProjectUpdatesPage = lazy(() => import("@/pages/team/ProjectUpdatesPage"));
-const ReviewSchedulePage = lazy(() => import("@/pages/team/ReviewSchedulePage"));
-const MemberRequestPage = lazy(() => import("@/pages/team/MemberRequestPage"));
-const TeamDailyUploadsPage = lazy(() => import("@/pages/team/TeamDailyUploadsPage"));
+const TeamDashboard = lazyRetry(() => import("@/pages/team/TeamDashboard"));
+const MyTeamPage = lazyRetry(() => import("@/pages/team/MyTeamPage"));
+const MyProjectPage = lazyRetry(() => import("@/pages/team/MyProjectPage"));
+const MentorDetailsPage = lazyRetry(() => import("@/pages/team/MentorDetailsPage"));
+const ProjectUpdatesPage = lazyRetry(() => import("@/pages/team/ProjectUpdatesPage"));
+const ReviewSchedulePage = lazyRetry(() => import("@/pages/team/ReviewSchedulePage"));
+const MemberRequestPage = lazyRetry(() => import("@/pages/team/MemberRequestPage"));
+const TeamDailyUploadsPage = lazyRetry(() => import("@/pages/team/TeamDailyUploadsPage"));
 // mentor
-const MentorDashboard = lazy(() => import("@/pages/mentor/MentorDashboard"));
-const AssignedProjectsPage = lazy(() => import("@/pages/mentor/AssignedProjectsPage"));
-const MentorProjectDetailsPage = lazy(() => import("@/pages/mentor/MentorProjectDetailsPage"));
-const GiveSuggestionsPage = lazy(() => import("@/pages/mentor/GiveSuggestionsPage"));
-const ScheduleReviewsPage = lazy(() => import("@/pages/mentor/ScheduleReviewsPage"));
-const ReviewHistoryPage = lazy(() => import("@/pages/mentor/ReviewHistoryPage"));
-const MentorDailyUploadsPage = lazy(() => import("@/pages/mentor/MentorDailyUploadsPage"));
+const MentorDashboard = lazyRetry(() => import("@/pages/mentor/MentorDashboard"));
+const AssignedProjectsPage = lazyRetry(() => import("@/pages/mentor/AssignedProjectsPage"));
+const MentorProjectDetailsPage = lazyRetry(() => import("@/pages/mentor/MentorProjectDetailsPage"));
+const GiveSuggestionsPage = lazyRetry(() => import("@/pages/mentor/GiveSuggestionsPage"));
+const ScheduleReviewsPage = lazyRetry(() => import("@/pages/mentor/ScheduleReviewsPage"));
+const ReviewHistoryPage = lazyRetry(() => import("@/pages/mentor/ReviewHistoryPage"));
+const MentorDailyUploadsPage = lazyRetry(() => import("@/pages/mentor/MentorDailyUploadsPage"));
 // judge
-const JudgeDashboard = lazy(() => import("@/pages/judge/JudgeDashboard"));
+const JudgeDashboard = lazyRetry(() => import("@/pages/judge/JudgeDashboard"));
 
 const TPO_NAV: NavItem[] = [
   { to: "/tpo", label: "Dashboard", icon: LayoutDashboard, end: true },
@@ -119,8 +164,9 @@ export default function App() {
     <BrowserRouter>
       <AuthProvider>
         <EditionProvider>
-          <Suspense fallback={<LoadingScreen />}>
-            <Routes>
+          <RouteErrorBoundary>
+            <Suspense fallback={<LoadingScreen />}>
+              <Routes>
               {/* PUBLIC IDEA DISCOVERY & VISITOR PORTAL – no authentication */}
               <Route element={<PublicLayout />}>
                 <Route index element={<HomePage />} />
@@ -219,6 +265,7 @@ export default function App() {
               <Route element={<PublicLayout />}><Route path="*" element={<NotFoundPage />} /></Route>
             </Routes>
           </Suspense>
+          </RouteErrorBoundary>
           <Toaster position="top-right" richColors closeButton />
         </EditionProvider>
       </AuthProvider>

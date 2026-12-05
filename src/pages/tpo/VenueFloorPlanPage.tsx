@@ -91,8 +91,8 @@ export default function VenueFloorPlanPage() {
     });
   }, [data?.unassigned_teams, activeCategoryId, unassignedSearch]);
 
-  const totalPlaced = data?.positions.length ?? 0;
-  const totalUnassigned = data?.unassigned_teams.length ?? 0;
+  const totalPlaced = data?.positions?.length ?? 0;
+  const totalUnassigned = data?.unassigned_teams?.length ?? 0;
 
   const assignTeam = async (slotId: string, teamId: string, position?: number) => {
     setBusy(true);
@@ -301,7 +301,7 @@ export default function VenueFloorPlanPage() {
                       <p className="truncate text-sm font-semibold text-navy">{team.name}</p>
                       <p className="truncate text-xs text-slate-500">{team.project?.title}</p>
                       <p className="mt-1 font-mono text-[11px] text-slate-400">
-                        {team.registration_id} · {leaderOf(team)?.student.department}
+                        {team.registration_id} · {leaderOf(team)?.student?.department ?? "Team"}
                       </p>
                     </div>
                   </div>

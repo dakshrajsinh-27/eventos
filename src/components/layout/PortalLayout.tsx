@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Calendar, ChevronDown, Globe, LogOut, Menu, UserCircle, X, type LucideIcon } from "lucide-react";
+import { Calendar, ChevronDown, Globe, KeyRound, LogOut, Menu, UserCircle, X, type LucideIcon } from "lucide-react";
 import { Logo } from "@/components/common/Logo";
 import { NotificationBell } from "@/components/common/NotificationBell";
 import { Avatar } from "@/components/ui/avatar";
@@ -111,6 +111,7 @@ export function PortalLayout({ base, title, nav, accent = "royal" }: { base: str
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => navigate(`${base}/profile`)}><UserCircle /> Profile</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => navigate("/change-password")}><KeyRound /> Change Password</DropdownMenuItem>
                 <DropdownMenuItem onSelect={logout} className="text-red-600 focus:bg-red-50"><LogOut /> Logout</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>

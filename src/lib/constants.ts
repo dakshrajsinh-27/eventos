@@ -15,7 +15,9 @@ export const FEST_DAYS = [
 ];
 
 export const SLOT_CAPACITY = 10;
-export const SLOTS_PER_CATEGORY = 8;
+export const SLOTS_PER_CATEGORY = 2;
+export const CATEGORY_CAPACITY = SLOTS_PER_CATEGORY * SLOT_CAPACITY;
+export const TOTAL_VENUE_CAPACITY = CATEGORY_CAPACITY * 4;
 export const SLOT_PREFIX_BY_CATEGORY: Record<number, string> = {
   3: "AI",
   1: "ST",

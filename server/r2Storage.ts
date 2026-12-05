@@ -100,29 +100,47 @@ export interface CloudinaryConfig {
   cloudName: string;
   apiKey: string;
   apiSecret: string;
+  uploadPreset: string;
 }
 
 export function getCloudinaryConfig(): CloudinaryConfig {
   const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim() || "";
   const apiKey = process.env.CLOUDINARY_API_KEY?.trim() || "";
   const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim() || "";
-  return { configured: Boolean(cloudName && apiKey && apiSecret), cloudName, apiKey, apiSecret };
+  const uploadPreset = process.env.CLOUDINARY_UPLOAD_PRESET?.trim() || "";
+  return {
+    configured: Boolean(cloudName && (uploadPreset || (apiKey && apiSecret))),
+    cloudName,
+    apiKey,
+    apiSecret,
+    uploadPreset,
+  };
 }
 
 export function createCloudinarySignedParams(folder: string) {
   const cfg = getCloudinaryConfig();
   if (!cfg.configured) throw new Error("Cloudinary is not configured");
+  const uploadUrl = `https://api.cloudinary.com/v1_1/${cfg.cloudName}/image/upload`;
+  if (cfg.uploadPreset) {
+    return {
+      uploadUrl,
+      fields: {
+        upload_preset: cfg.uploadPreset,
+        folder,
+      } as Record<string, string>,
+    };
+  }
   const timestamp = Math.floor(Date.now() / 1000);
   const toSign = `folder=${folder}&timestamp=${timestamp}${cfg.apiSecret}`;
   const signature = crypto.createHash("sha1").update(toSign, "utf8").digest("hex");
   return {
-    uploadUrl: `https://api.cloudinary.com/v1_1/${cfg.cloudName}/image/upload`,
+    uploadUrl,
     fields: {
       api_key: cfg.apiKey,
       timestamp: String(timestamp),
       folder,
       signature,
-    },
+    } as Record<string, string>,
   };
 }
 
@@ -130,10 +148,9 @@ export async function uploadDataUrlToCloudinary(dataUrl: string, folder: string)
   const { uploadUrl, fields } = createCloudinarySignedParams(folder);
   const form = new FormData();
   form.append("file", dataUrl);
-  form.append("api_key", fields.api_key);
-  form.append("timestamp", fields.timestamp);
-  form.append("folder", fields.folder);
-  form.append("signature", fields.signature);
+  for (const [k, v] of Object.entries(fields)) {
+    form.append(k, v);
+  }
 
   const resp = await fetch(uploadUrl, { method: "POST", body: form });
   const json = (await resp.json().catch(() => ({}))) as { secure_url?: string; error?: { message?: string } };

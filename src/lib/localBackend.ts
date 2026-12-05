@@ -473,12 +473,12 @@ function createSeedDB(): LocalDB {
     { id: uid(), to_email: "aarav.shah@innovatehub.edu", subject: "Review Scheduled – Code Crusaders", template: "review_scheduled", status: "SENT", error: null, attempts: 1, created_at: daysAgo(6), sent_at: daysAgo(6) },
   ];
 
-  // Phase 2: Generate 32 slots per edition (2026, 2027, 2028)
+  // Phase 2: Generate 8 blocks per edition (2 per category × 4 categories, capacity 10 each)
   const slots: Slot[] = [];
   for (const ed of EDITIONS) {
     for (const catId of [3, 1, 4, 2]) {
       const prefix = SLOT_PREFIX_BY_CATEGORY[catId];
-      for (let num = 1; num <= 8; num++) {
+      for (let num = 1; num <= 2; num++) {
         slots.push({
           id: `80000000-${ed}-4000-800${catId}-00000000000${num}`,
           edition_year: ed,
@@ -1464,7 +1464,11 @@ export async function localRpc<T = unknown>(fn: string, args: Record<string, any
         approved_projects: edTeams.filter((t) => t.project_status === "FINAL_APPROVED").length,
         unassigned_teams: approvedTeams.filter((t) => !assignedTeamIds.has(t.id)).length,
         placed_teams: db.slot_positions.filter((p) => p.edition_year === ed).length,
-        total_visitors: db.visitors.filter((v) => v.edition_year === ed).length,
+        total_visitor_passes: db.visitors.filter((v) => v.edition_year === ed).length,
+        school_students: db.visitors.filter((v) => v.edition_year === ed && v.visitor_type === "EXPERT" && v.expert_subtype === "SCHOOL").reduce((s, v) => s + (v.student_count ?? 0), 0),
+        total_visitors:
+          db.visitors.filter((v) => v.edition_year === ed).length +
+          db.visitors.filter((v) => v.edition_year === ed && v.visitor_type === "EXPERT" && v.expert_subtype === "SCHOOL").reduce((s, v) => s + (v.student_count ?? 0), 0),
         total_judges: db.judges.filter((j) => j.edition_year === ed && j.is_active).length,
         by_category: CATEGORIES.map((c) => ({
           name: c.name,
@@ -2156,12 +2160,14 @@ export async function localRpc<T = unknown>(fn: string, args: Record<string, any
       const search = String(args.p_search || "").trim().toLowerCase();
 
       const edRows = db.visitors.filter((v) => v.edition_year === ed).sort((a, b) => b.created_at.localeCompare(a.created_at));
+      const school_students = edRows.reduce((s, v) => s + (v.visitor_type === "EXPERT" && v.expert_subtype === "SCHOOL" ? (v.student_count ?? 0) : 0), 0);
       const stats = {
         total: edRows.length,
         tech_count: edRows.filter((v) => v.visitor_type === "EXPERT" && v.expert_subtype === "TECHNICAL").length,
         school_count: edRows.filter((v) => v.visitor_type === "EXPERT" && v.expert_subtype === "SCHOOL").length,
-        school_students: edRows.reduce((s, v) => s + (v.visitor_type === "EXPERT" && v.expert_subtype === "SCHOOL" ? (v.student_count ?? 0) : 0), 0),
+        school_students,
         general_count: edRows.filter((v) => v.visitor_type === "GENERAL").length,
+        total_with_students: edRows.length + school_students,
       };
       const filtered = edRows.filter((v) => {
         if (typeFilter === "EXPERT_TECH" && !(v.visitor_type === "EXPERT" && v.expert_subtype === "TECHNICAL")) return false;

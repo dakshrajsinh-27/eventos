@@ -380,12 +380,12 @@ ON CONFLICT (year) DO NOTHING;
 ALTER TABLE public.teams ADD COLUMN IF NOT EXISTS edition_year smallint NOT NULL DEFAULT 2027 REFERENCES public.editions (year);
 CREATE INDEX IF NOT EXISTS teams_edition_idx ON public.teams (edition_year);
 
--- 18. slots (32 slots per edition: 8 per category, capacity = 10 each)
+-- 18. slots (8 slots per edition: 2 per category, capacity = 10 each)
 CREATE TABLE IF NOT EXISTS public.slots (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   edition_year smallint NOT NULL REFERENCES public.editions (year) ON DELETE CASCADE,
   category_id  smallint NOT NULL REFERENCES public.project_categories (id),
-  slot_number  smallint NOT NULL CHECK (slot_number BETWEEN 1 AND 8),
+  slot_number  smallint NOT NULL CHECK (slot_number BETWEEN 1 AND 2),
   code         text NOT NULL,
   capacity     smallint NOT NULL DEFAULT 10 CHECK (capacity = 10),
   created_at   timestamptz NOT NULL DEFAULT now(),
@@ -394,13 +394,19 @@ CREATE TABLE IF NOT EXISTS public.slots (
 );
 CREATE INDEX IF NOT EXISTS slots_edition_cat_idx ON public.slots (edition_year, category_id, slot_number);
 
--- Pre-populate all 32 slots for 2026, 2027, 2028 idempotently
+-- Pre-populate 2 blocks per category (AI-1..2, ST-1..2, SI-1..2, RS-1..2) for 2026, 2027, 2028
 INSERT INTO public.slots (edition_year, category_id, slot_number, code, capacity)
 SELECT e.year, c.cat_id, s.num, c.prefix || '-' || s.num::text, 10
 FROM public.editions e
 CROSS JOIN (VALUES (3, 'AI'), (1, 'ST'), (4, 'SI'), (2, 'RS')) AS c(cat_id, prefix)
-CROSS JOIN generate_series(1, 8) AS s(num)
+CROSS JOIN generate_series(1, 2) AS s(num)
 ON CONFLICT (edition_year, code) DO NOTHING;
+
+-- Clean up empty blocks > 2 if migrating from an earlier 8-slot schema
+DELETE FROM public.slots s
+WHERE s.slot_number > 2
+  AND NOT EXISTS (SELECT 1 FROM public.slot_positions sp WHERE sp.slot_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM public.judge_allocations ja WHERE ja.slot_id = s.id);
 
 -- 19. slot_positions (positions 1..10 inside each slot)
 CREATE TABLE IF NOT EXISTS public.slot_positions (

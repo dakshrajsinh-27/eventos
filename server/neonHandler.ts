@@ -614,7 +614,9 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
           (SELECT count(*)::int FROM public.teams WHERE edition_year = $1 AND project_status = 'FINAL_APPROVED') AS approved_projects,
           (SELECT count(*)::int FROM public.teams t WHERE t.edition_year = $1 AND t.registration_status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM public.mentor_assignments ma WHERE ma.team_id = t.id AND ma.status = 'ACTIVE')) AS unassigned_teams,
           (SELECT count(*)::int FROM public.slot_positions WHERE edition_year = $1) AS placed_teams,
-          (SELECT count(*)::int FROM public.visitors WHERE edition_year = $1) AS total_visitors,
+          (SELECT count(*)::int FROM public.visitors WHERE edition_year = $1) AS total_visitor_passes,
+          (SELECT coalesce(sum(CASE WHEN visitor_type = 'EXPERT' AND expert_subtype = 'SCHOOL' THEN coalesce(student_count, 0) ELSE 0 END), 0)::int FROM public.visitors WHERE edition_year = $1) AS school_students,
+          (SELECT (count(*) + coalesce(sum(CASE WHEN visitor_type = 'EXPERT' AND expert_subtype = 'SCHOOL' THEN coalesce(student_count, 0) ELSE 0 END), 0))::int FROM public.visitors WHERE edition_year = $1) AS total_visitors,
           (SELECT count(*)::int FROM public.judges WHERE edition_year = $1 AND is_active = true) AS total_judges`,
           [ed],
         ),
@@ -1007,7 +1009,7 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
       if (role !== "tpo") throw new Error("Only the TPO can manage venue allocations");
       const ed = parseEdition(args.p_edition);
       const [slotsRes, posRes, teamsRes] = await Promise.all([
-        db.query(`SELECT * FROM public.slots WHERE edition_year = $1 ORDER BY category_id, slot_number`, [ed]),
+        db.query(`SELECT * FROM public.slots WHERE edition_year = $1 AND slot_number <= 2 ORDER BY category_id, slot_number`, [ed]),
         db.query(
           `SELECT sp.*, s.code AS slot_code, s.category_id AS slot_category_id
            FROM public.slot_positions sp
@@ -1149,7 +1151,7 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
       if (role !== "tpo" || !caller) throw new Error("Only the TPO can auto-assign teams");
       const ed = parseEdition(args.p_edition);
       const [slotsRes, posRes, teamsRes] = await Promise.all([
-        db.query(`SELECT * FROM public.slots WHERE edition_year = $1 ORDER BY category_id, slot_number`, [ed]),
+        db.query(`SELECT * FROM public.slots WHERE edition_year = $1 AND slot_number <= 2 ORDER BY category_id, slot_number`, [ed]),
         db.query(`SELECT slot_id, position_number, team_id FROM public.slot_positions WHERE edition_year = $1`, [ed]),
         db.query(
           `SELECT t.id, t.name, pi.category_id
@@ -1260,10 +1262,20 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
         const cld = getCloudinaryConfig();
         const r2 = getR2Config();
         if (cld.configured) {
-          storedImageRef = await uploadDataUrlToCloudinary(rawDataUrl, `techmanjari/${team.edition_year}/${team.id}/day-${day}`);
+          try {
+            storedImageRef = await uploadDataUrlToCloudinary(rawDataUrl, `techmanjari/${team.edition_year}/${team.id}/day-${day}`);
+          } catch (err) {
+            console.warn("Cloudinary upload failed, falling back to Neon Postgres image_data:", err instanceof Error ? err.message : String(err));
+            storedImageRef = rawDataUrl;
+          }
         } else if (r2.configured) {
-          const key = `techmanjari/${team.edition_year}/${team.id}/day-${day}-${crypto.randomUUID()}.jpg`;
-          storedImageRef = await uploadDataUrlToR2(rawDataUrl, key);
+          try {
+            const key = `techmanjari/${team.edition_year}/${team.id}/day-${day}-${crypto.randomUUID()}.jpg`;
+            storedImageRef = await uploadDataUrlToR2(rawDataUrl, key);
+          } catch (err) {
+            console.warn("R2 upload failed, falling back to Neon Postgres image_data:", err instanceof Error ? err.message : String(err));
+            storedImageRef = rawDataUrl;
+          }
         } else {
           storedImageRef = rawDataUrl;
         }
@@ -1501,7 +1513,8 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
            count(*) FILTER (WHERE visitor_type = 'EXPERT' AND expert_subtype = 'TECHNICAL')::int AS tech_count,
            count(*) FILTER (WHERE visitor_type = 'EXPERT' AND expert_subtype = 'SCHOOL')::int AS school_count,
            coalesce(sum(student_count) FILTER (WHERE visitor_type = 'EXPERT' AND expert_subtype = 'SCHOOL'), 0)::int AS school_students,
-           count(*) FILTER (WHERE visitor_type = 'GENERAL')::int AS general_count
+           count(*) FILTER (WHERE visitor_type = 'GENERAL')::int AS general_count,
+           (count(*) + coalesce(sum(student_count) FILTER (WHERE visitor_type = 'EXPERT' AND expert_subtype = 'SCHOOL'), 0))::int AS total_with_students
          FROM public.visitors WHERE edition_year = $1`,
         [ed],
       );
@@ -1827,7 +1840,7 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
       const ed = parseEdition(args.p_edition);
       const [teamsRes, slotsRes, judgesRes, allocRes, scoresRes] = await Promise.all([
         db.query(`SELECT * FROM public.teams WHERE edition_year = $1 AND registration_status <> 'REJECTED' ORDER BY name ASC`, [ed]),
-        db.query(`SELECT * FROM public.slots WHERE edition_year = $1 ORDER BY category_id, slot_number`, [ed]),
+        db.query(`SELECT * FROM public.slots WHERE edition_year = $1 AND slot_number <= 2 ORDER BY category_id, slot_number`, [ed]),
         db.query(`SELECT id, full_name, category_id, organization, designation FROM public.judges WHERE edition_year = $1`, [ed]),
         db.query(`SELECT * FROM public.judge_allocations WHERE edition_year = $1`, [ed]),
         db.query(

@@ -24,6 +24,7 @@ interface VisitorsQueryPayload {
     school_count: number;
     school_students: number;
     general_count: number;
+    total_with_students?: number;
   };
 }
 
@@ -106,7 +107,7 @@ export default function TpoVisitorsPage() {
       />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Total Visitors" value={stats?.total} icon={Ticket} tone="royal" loading={q.loading && !q.data} />
+        <StatCard label="Total Visitors (incl. Students)" value={stats?.total_with_students ?? stats?.total} hint={`${stats?.total ?? 0} passes · ${stats?.school_students ?? 0} students`} icon={Ticket} tone="royal" loading={q.loading && !q.data} />
         <StatCard label="Technical Experts" value={stats?.tech_count} icon={Building2} tone="violet" loading={q.loading && !q.data} />
         <StatCard label="School Experts" value={stats?.school_count} hint={`${stats?.school_students ?? 0} accompanying students`} icon={GraduationCap} tone="amber" loading={q.loading && !q.data} />
         <StatCard label="General Visitors" value={stats?.general_count} icon={Users} tone="teal" loading={q.loading && !q.data} />

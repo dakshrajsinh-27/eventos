@@ -10,14 +10,14 @@ import { useEdition } from "@/contexts/EditionContext";
 import { rpc } from "@/lib/supabase";
 import { fetchTeams, leaderOf } from "@/lib/queries";
 import { useQuery } from "@/hooks/useQuery";
-import { STATUS_META } from "@/lib/constants";
+import { SLOTS_PER_CATEGORY, SLOT_CAPACITY, STATUS_META, TOTAL_VENUE_CAPACITY } from "@/lib/constants";
 import { fmtDate } from "@/lib/utils";
 
 interface Stats {
   total_ideas: number; published_ideas: number; total_teams: number; total_students: number; assigned_mentors: number;
   total_mentors: number; pending_registrations: number; pending_member_requests: number; pending_mentor_reviews: number;
   awaiting_final: number; approved_projects: number; unassigned_teams: number;
-  placed_teams?: number; total_visitors?: number; total_judges?: number;
+  placed_teams?: number; total_visitors?: number; total_visitor_passes?: number; school_students?: number; total_judges?: number;
   by_category: { name: string; slug: string; ideas: number; teams: number }[];
   registration_stats: { status: string; count: number }[];
   approval_stats: { status: string; count: number }[];
@@ -51,11 +51,11 @@ export default function TpoDashboard() {
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Total Project Ideas" value={s?.total_ideas} hint={`${s?.published_ideas ?? 0} published`} icon={Lightbulb} tone="royal" to="/tpo/ideas" loading={stats.loading} />
         <StatCard label={`Teams (${edition})`} value={s?.total_teams} hint={`${s?.placed_teams ?? 0} placed on floor`} icon={Users} tone="teal" to="/tpo/teams" loading={stats.loading} />
-        <StatCard label="Venue Slots Filled" value={`${s?.placed_teams ?? 0} / 320`} hint="32 slots · max 10 per slot" icon={MapPin} tone="navy" to="/tpo/venue" loading={stats.loading} />
+        <StatCard label="Venue Slots Filled" value={`${s?.placed_teams ?? 0} / ${TOTAL_VENUE_CAPACITY}`} hint={`${SLOTS_PER_CATEGORY * 4} blocks · max ${SLOT_CAPACITY} per block`} icon={MapPin} tone="navy" to="/tpo/venue" loading={stats.loading} />
         <StatCard label="Active Judges" value={s?.total_judges} hint="View marksheet & rankings" icon={Award} tone="violet" to="/tpo/judges" loading={stats.loading} />
         <StatCard label="Pending Registrations" value={s?.pending_registrations} icon={Hourglass} tone="amber" to="/tpo/teams?status=PENDING" loading={stats.loading} />
         <StatCard label="Assigned Mentors" value={s?.assigned_mentors} hint={`${s?.total_mentors ?? 0} active · ${s?.unassigned_teams ?? 0} teams need mentor`} icon={MessageSquareText} tone="slate" to="/tpo/assign-mentors" loading={stats.loading} />
-        <StatCard label="Registered Visitors" value={s?.total_visitors} hint="Expert & General passes" icon={Ticket} tone="rose" to="/tpo/visitors" loading={stats.loading} />
+        <StatCard label="Total Visitors (incl. Students)" value={s?.total_visitors} hint={`${s?.total_visitor_passes ?? 0} passes · ${s?.school_students ?? 0} students`} icon={Ticket} tone="rose" to="/tpo/visitors" loading={stats.loading} />
         <StatCard label="Final Approved Projects" value={s?.approved_projects} hint={`${s?.awaiting_final ?? 0} awaiting final`} icon={BadgeCheck} tone="emerald" to="/tpo/final-approvals" loading={stats.loading} />
       </div>
 

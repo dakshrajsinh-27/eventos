@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select } from "@/components/ui/input";
 import { CategoryBadge, EmptyState, ErrorState, LoadingScreen, PageHeader, SearchInput } from "@/components/common/misc";
 import { useEdition } from "@/contexts/EditionContext";
-import { CATEGORY_FLOOR_ORDER, SLOT_CAPACITY, categoryById, formatLocationCode } from "@/lib/constants";
+import { CATEGORY_CAPACITY, CATEGORY_FLOOR_ORDER, SLOT_CAPACITY, SLOTS_PER_CATEGORY, TOTAL_VENUE_CAPACITY, categoryById, formatLocationCode } from "@/lib/constants";
 import { leaderOf } from "@/lib/queries";
 import { rpc } from "@/lib/supabase";
 import { useQuery } from "@/hooks/useQuery";
@@ -201,7 +201,7 @@ export default function VenueFloorPlanPage() {
       <div className="print:hidden">
         <PageHeader
           title="Venue & Floor Plan Allocation"
-          description={`TechManjari ${edition} · 4 categories × 8 slots × 10 positions = 320 total capacity (${totalPlaced} placed · ${totalUnassigned} unassigned).`}
+          description={`TechManjari ${edition} · 4 categories × ${SLOTS_PER_CATEGORY} blocks × ${SLOT_CAPACITY} projects = ${TOTAL_VENUE_CAPACITY} total capacity (${totalPlaced} placed · ${totalUnassigned} unassigned).`}
           crumbs={[{ label: "Dashboard", to: "/tpo" }, { label: "Floor Plan" }]}
           actions={
             <>
@@ -248,8 +248,8 @@ export default function VenueFloorPlanPage() {
                   </div>
                 </div>
                 <div className="text-right">
-                  <p className="font-mono text-sm font-extrabold text-navy">{placedInCat}/80</p>
-                  <p className="text-[11px] text-slate-400">8 slots</p>
+                  <p className="font-mono text-sm font-extrabold text-navy">{placedInCat}/{CATEGORY_CAPACITY}</p>
+                  <p className="text-[11px] text-slate-400">{SLOTS_PER_CATEGORY} blocks</p>
                 </div>
               </button>
             );
@@ -310,15 +310,15 @@ export default function VenueFloorPlanPage() {
             </CardContent>
           </Card>
 
-          {/* Center: 2x4 Category Floor-Plan Rectangle */}
+          {/* Center: 2-Block Category Floor-Plan Rectangle */}
           <Card>
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <CardTitle className="flex items-center gap-2">
-                    <Layers className="h-5 w-5 text-royal" /> {activeCategory.name} Floor Plan (2 × 4 Blocks)
+                    <Layers className="h-5 w-5 text-royal" /> {activeCategory.name} Floor Plan ({SLOTS_PER_CATEGORY} Blocks &times; {SLOT_CAPACITY} Projects)
                   </CardTitle>
-                  <CardDescription>Click a block to inspect its 10 positions, or drop a team directly onto a block.</CardDescription>
+                  <CardDescription>Block 1 and Block 2 each hold up to {SLOT_CAPACITY} projects. Click a block to inspect positions, or drop a team directly onto a block.</CardDescription>
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
                   <span className="flex items-center gap-1"><span className="h-3 w-3 rounded border border-slate-300 bg-slate-50" /> Empty</span>
@@ -537,7 +537,7 @@ export default function VenueFloorPlanPage() {
             TechManjari {edition} · {activeCategory.name} Floor Plan
           </h1>
           <p className="text-sm text-slate-600">
-            8 Slots ({categorySlots.map((s) => s.code).join(", ")}) · Capacity: 10 projects per slot (80 total)
+            {categorySlots.length} Blocks ({categorySlots.map((s) => s.code).join(", ")}) · Capacity: {SLOT_CAPACITY} projects per block ({categorySlots.length * SLOT_CAPACITY} total)
           </p>
         </div>
         <div className="grid grid-cols-2 gap-4">

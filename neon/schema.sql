@@ -498,8 +498,12 @@ CREATE TABLE IF NOT EXISTS public.visitors (
   student_count  integer CHECK (student_count IS NULL OR student_count >= 1),
   email          text,
   mobile         text NOT NULL CHECK (mobile ~ '^\+?[0-9][0-9 -]{6,16}$'),
+  checked_in_at  timestamptz,
+  check_in_count integer NOT NULL DEFAULT 0,
   created_at     timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE public.visitors ADD COLUMN IF NOT EXISTS checked_in_at timestamptz;
+ALTER TABLE public.visitors ADD COLUMN IF NOT EXISTS check_in_count integer NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS visitors_edition_type_idx ON public.visitors (edition_year, visitor_type, created_at DESC);
 CREATE INDEX IF NOT EXISTS visitors_edition_created_idx ON public.visitors (edition_year, created_at DESC);
 

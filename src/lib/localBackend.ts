@@ -2180,6 +2180,7 @@ export async function localRpc<T = unknown>(fn: string, args: Record<string, any
         school_students,
         general_count: edRows.filter((v) => v.visitor_type === "GENERAL").length,
         total_with_students: edRows.length + school_students,
+        checked_in_count: edRows.filter((v) => Boolean(v.checked_in_at)).length,
       };
       const filtered = edRows.filter((v) => {
         if (typeFilter === "EXPERT_TECH" && !(v.visitor_type === "EXPERT" && v.expert_subtype === "TECHNICAL")) return false;
@@ -2192,6 +2193,34 @@ export async function localRpc<T = unknown>(fn: string, args: Record<string, any
       const pages = Math.max(1, Math.ceil(total / pageSize));
       const rows = filtered.slice((page - 1) * pageSize, page * pageSize);
       return { rows, total, page, pages, stats } as T;
+    }
+
+    case "verify_visitor_pass": {
+      const raw = String(args.p_code ?? "").trim();
+      const match = raw.match(/TM\d{2}-(?:EXP|VIS)-\d+/i);
+      const code = (match ? match[0] : raw.split("|")[0].split("/").pop() || "").trim().toUpperCase();
+      const v = code ? db.visitors.find((x) => x.visitor_code.toUpperCase() === code) : undefined;
+      if (!v) return { valid: false } as T;
+      return {
+        valid: true,
+        visitor: {
+          ...v,
+          ...(role === "tpo" ? {} : { email: null, mobile: "" }),
+        },
+      } as T;
+    }
+
+    case "tpo_checkin_visitor": {
+      if (role !== "tpo") throw new Error("Only the TPO / Gate staff can mark gate check-in");
+      const raw = String(args.p_code ?? "").trim();
+      const match = raw.match(/TM\d{2}-(?:EXP|VIS)-\d+/i);
+      const code = (match ? match[0] : raw.split("|")[0].split("/").pop() || "").trim().toUpperCase();
+      const v = code ? db.visitors.find((x) => x.visitor_code.toUpperCase() === code) : undefined;
+      if (!v) throw new Error(`Pass "${code || raw}" not found in registry`);
+      v.checked_in_at = v.checked_in_at || nowIso();
+      v.check_in_count = (v.check_in_count ?? 0) + 1;
+      await writeDB(db);
+      return v as T;
     }
 
     case "tpo_visitors_export_chunk": {

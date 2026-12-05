@@ -1526,7 +1526,8 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
            count(*) FILTER (WHERE visitor_type = 'EXPERT' AND expert_subtype = 'SCHOOL')::int AS school_count,
            coalesce(sum(student_count) FILTER (WHERE visitor_type = 'EXPERT' AND expert_subtype = 'SCHOOL'), 0)::int AS school_students,
            count(*) FILTER (WHERE visitor_type = 'GENERAL')::int AS general_count,
-           (count(*) + coalesce(sum(student_count) FILTER (WHERE visitor_type = 'EXPERT' AND expert_subtype = 'SCHOOL'), 0))::int AS total_with_students
+           (count(*) + coalesce(sum(student_count) FILTER (WHERE visitor_type = 'EXPERT' AND expert_subtype = 'SCHOOL'), 0))::int AS total_with_students,
+           count(*) FILTER (WHERE checked_in_at IS NOT NULL)::int AS checked_in_count
          FROM public.visitors WHERE edition_year = $1`,
         [ed],
       );
@@ -1559,6 +1560,51 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
         pages: Math.max(1, Math.ceil(total / pageSize)),
         stats: statsRes.rows[0],
       };
+    }
+
+    case "verify_visitor_pass": {
+      const raw = String(args.p_code ?? "").trim();
+      const match = raw.match(/TM\d{2}-(?:EXP|VIS)-\d+/i);
+      const code = (match ? match[0] : raw.split("|")[0].split("/").pop() || "").trim().toUpperCase();
+      if (!code) return { valid: false };
+      const r = await db.query(`SELECT * FROM public.visitors WHERE upper(visitor_code) = $1 LIMIT 1`, [code]);
+      const v = r.rows[0];
+      if (!v) return { valid: false };
+      return {
+        valid: true,
+        visitor: {
+          id: v.id,
+          edition_year: v.edition_year,
+          visitor_code: v.visitor_code,
+          visitor_type: v.visitor_type,
+          expert_subtype: v.expert_subtype,
+          full_name: v.full_name,
+          organization: v.organization,
+          student_count: v.student_count,
+          checked_in_at: v.checked_in_at,
+          check_in_count: v.check_in_count ?? 0,
+          created_at: v.created_at,
+          ...(role === "tpo" ? { email: v.email, mobile: v.mobile } : {}),
+        },
+      };
+    }
+
+    case "tpo_checkin_visitor": {
+      if (role !== "tpo") throw new Error("Only the TPO / Gate staff can mark gate check-in");
+      const raw = String(args.p_code ?? "").trim();
+      const match = raw.match(/TM\d{2}-(?:EXP|VIS)-\d+/i);
+      const code = (match ? match[0] : raw.split("|")[0].split("/").pop() || "").trim().toUpperCase();
+      if (!code) throw new Error("Enter or scan a valid Visitor Pass ID");
+      const r = await db.query(
+        `UPDATE public.visitors
+         SET checked_in_at = coalesce(checked_in_at, now()),
+             check_in_count = coalesce(check_in_count, 0) + 1
+         WHERE upper(visitor_code) = $1
+         RETURNING *`,
+        [code],
+      );
+      if (r.rowCount === 0) throw new Error(`Pass "${code}" not found in registry`);
+      return r.rows[0];
     }
 
     case "tpo_visitors_export_chunk": {

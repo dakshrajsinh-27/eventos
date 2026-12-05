@@ -238,6 +238,8 @@ export interface Visitor {
   student_count: number | null;
   email: string | null;
   mobile: string;
+  checked_in_at?: string | null;
+  check_in_count?: number;
   created_at: string;
 }
 

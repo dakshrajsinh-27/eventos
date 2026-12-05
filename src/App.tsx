@@ -19,6 +19,7 @@ const IdeaDetailsPage = lazy(() => import("@/pages/public/IdeaDetailsPage"));
 const TeamRegistrationPage = lazy(() => import("@/pages/public/TeamRegistrationPage"));
 const RegistrationSuccessPage = lazy(() => import("@/pages/public/RegistrationSuccessPage"));
 const VisitorRegistrationPage = lazy(() => import("@/pages/public/VisitorRegistrationPage"));
+const VerifyPassPage = lazy(() => import("@/pages/public/VerifyPassPage"));
 // auth
 const PortalLoginPage = lazy(() => import("@/pages/auth/PortalLoginPage"));
 const SetPasswordPage = lazy(() => import("@/pages/auth/SetPasswordPage"));
@@ -133,6 +134,8 @@ export default function App() {
                 <Route path="register" element={<TeamRegistrationPage />} />
                 <Route path="register/success" element={<RegistrationSuccessPage />} />
                 <Route path="visitor-register" element={<VisitorRegistrationPage />} />
+                <Route path="verify-pass" element={<VerifyPassPage />} />
+                <Route path="verify-pass/:code" element={<VerifyPassPage />} />
               </Route>
 
               {/* SHARED AUTH & PASSWORD MANAGEMENT */}

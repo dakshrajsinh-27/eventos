@@ -82,17 +82,17 @@ export function renderEidCardCanvas(visitor: Visitor, logoImg?: HTMLImageElement
 
   // Brand headline
   ctx.fillStyle = "#172B65";
-  ctx.font = '800 38px "Space Grotesk", "Plus Jakarta Sans", Inter, sans-serif';
+  ctx.font = '800 35px "Space Grotesk", "Plus Jakarta Sans", Inter, sans-serif';
   ctx.fillText(EVENT_NAME, 36, 74);
 
-  // Orange year pill next to or just under title
+  // Orange year pill with breathing room to the right of TechManjari
   ctx.fillStyle = "#F47735";
-  roundRect(ctx, 252, 43, 82, 34, 17);
+  roundRect(ctx, 266, 44, 78, 34, 17);
   ctx.fill();
   ctx.fillStyle = "#FFFFFF";
-  ctx.font = '800 18px "JetBrains Mono", monospace';
+  ctx.font = '800 17px "JetBrains Mono", monospace';
   ctx.textAlign = "center";
-  ctx.fillText(editionStr, 293, 66);
+  ctx.fillText(editionStr, 305, 67);
   ctx.textAlign = "left";
 
   // Helper to draw clean boarding-pass stacked rows (Value -> rule -> Label)
@@ -275,8 +275,12 @@ export function renderEidCardCanvas(visitor: Visitor, logoImg?: HTMLImageElement
   ctx.textAlign = "left";
   ctx.restore();
 
-  // Crisp QR Code on Right Side of Stub
-  const qrPayload = `${visitor.visitor_code}|${EVENT_NAME}-${editionStr}|${visitor.full_name}|${visitor.visitor_type}`;
+  // Crisp QR Code on Right Side of Stub — encodes live verification URL so any phone camera verifies pass
+  const baseOrigin =
+    typeof window !== "undefined" && window.location?.origin?.startsWith("http")
+      ? window.location.origin.replace(/\/$/, "")
+      : "https://eventos-sepia-three.vercel.app";
+  const qrPayload = `${baseOrigin}/verify-pass/${visitor.visitor_code}`;
   const matrix = generateQrMatrix(qrPayload);
   const qrPadSize = 236;
   const qrX = 446;

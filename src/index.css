@@ -4,63 +4,73 @@
 
 @layer base {
   :root {
-    --background: 210 40% 98%;
-    --foreground: 222 47% 11%;
+    --background: 40 20% 97%;
+    --foreground: 224 63% 24%;
     --card: 0 0% 100%;
-    --card-foreground: 222 47% 11%;
+    --card-foreground: 224 63% 24%;
     --popover: 0 0% 100%;
-    --popover-foreground: 222 47% 11%;
-    --primary: 221 83% 53%;
+    --popover-foreground: 224 63% 24%;
+    --primary: 224 63% 24%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 222 51% 16%;
+    --secondary: 225 63% 17%;
     --secondary-foreground: 0 0% 100%;
-    --muted: 210 40% 96%;
-    --muted-foreground: 215 16% 47%;
-    --accent: 173 80% 40%;
+    --muted: 249 17% 92%;
+    --muted-foreground: 224 25% 42%;
+    --accent: 21 90% 58%;
     --accent-foreground: 0 0% 100%;
     --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
-    --border: 214 32% 91%;
-    --input: 214 32% 88%;
-    --ring: 221 83% 53%;
+    --border: 249 17% 88%;
+    --input: 249 17% 86%;
+    --ring: 21 90% 58%;
     --radius: 0.75rem;
   }
   * { @apply border-border; }
   html { -webkit-font-smoothing: antialiased; }
-  body { @apply bg-background text-foreground font-sans; }
-  ::selection { @apply bg-royal-100 text-navy; }
+  body { background-color: #F8F7F5; color: #172B65; @apply font-sans; }
+  h1, h2, h3, h4 { font-family: "Space Grotesk", "Plus Jakarta Sans", system-ui, sans-serif; }
+  ::selection { background-color: #F5D9CC; color: #101D46; }
 }
 
 @layer components {
   .page-enter { @apply animate-fade-up; }
   .hero-grid {
+    background-color: #101D46;
     background-image:
-      radial-gradient(circle at 18% 15%, rgba(14, 165, 233, .32), transparent 42%),
-      radial-gradient(circle at 82% 28%, rgba(236, 72, 153, .28), transparent 42%),
-      radial-gradient(circle at 50% 85%, rgba(20, 184, 166, .20), transparent 45%),
+      radial-gradient(circle at 18% 18%, rgba(244, 119, 53, .28), transparent 44%),
+      radial-gradient(circle at 82% 24%, rgba(255, 179, 107, .22), transparent 42%),
+      radial-gradient(circle at 50% 90%, rgba(23, 43, 101, .85), transparent 55%),
       linear-gradient(rgba(255,255,255,.045) 1px, transparent 1px),
       linear-gradient(90deg, rgba(255,255,255,.045) 1px, transparent 1px);
     background-size: auto, auto, auto, 42px 42px, 42px 42px;
+  }
+  .dome-arch {
+    background: linear-gradient(180deg, #F5D9CC 0%, #F8F7F5 100%);
   }
   .perspective-stage {
     perspective: 1200px;
     transform-style: preserve-3d;
   }
-  .text-3d-glow {
-    text-shadow:
-      0 2px 0 rgba(15, 23, 42, 0.55),
-      0 6px 24px rgba(14, 165, 233, 0.35);
-  }
 }
 
 @keyframes floatSlow {
-  0%, 100% { transform: translateY(0px) translateZ(0px); }
-  50% { transform: translateY(-12px) translateZ(16px); }
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(-14px) rotate(3deg); }
 }
 
 @keyframes floatReverse {
-  0%, 100% { transform: translateY(0px); }
-  50% { transform: translateY(10px); }
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(12px) rotate(-4deg); }
+}
+
+@keyframes floatCute {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(-3deg); }
+  50% { transform: translate3d(6px, -16px, 24px) rotate(5deg); }
+}
+
+@keyframes spinSlow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
 @keyframes orbitSpin {
@@ -81,6 +91,8 @@
 @layer utilities {
   .animate-float-slow { animation: floatSlow 5.5s ease-in-out infinite; }
   .animate-float-reverse { animation: floatReverse 6.5s ease-in-out infinite; }
+  .animate-float-cute { animation: floatCute 7s ease-in-out infinite; }
+  .animate-spin-slow { animation: spinSlow 24s linear infinite; }
   .animate-orbit-spin { animation: orbitSpin 16s linear infinite; }
   .animate-orbit-spin-rev { animation: orbitSpinReverse 22s linear infinite; }
   .animate-grid-drift { animation: gridDrift 18s linear infinite; }

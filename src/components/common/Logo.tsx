@@ -14,10 +14,10 @@ export function Logo({ to = "/", light, className, subtitle }: { to?: string; li
     <Link to={to} className={cn("flex items-center gap-2.5", className)}>
       <LogoMark />
       <span className="leading-tight">
-        <span className={cn("block text-[15px] font-extrabold tracking-tight", light ? "text-white" : "text-navy")}>
-          TECHMANJARI <span className={cn("font-black", light ? "text-pink-400" : "text-pink-600")}>2k27</span>
+        <span className={cn("font-display block text-[15px] font-bold tracking-tight", light ? "text-white" : "text-[#172B65]")}>
+          TECHMANJARI <span className={cn("font-extrabold", light ? "text-[#FFB36B]" : "text-[#F47735]")}>2k27</span>
         </span>
-        {subtitle && <span className={cn("block text-[11px] font-medium", light ? "text-slate-300" : "text-slate-500")}>{subtitle}</span>}
+        {subtitle && <span className={cn("block text-[11px] font-medium", light ? "text-slate-300" : "text-[#172B65]/70")}>{subtitle}</span>}
       </span>
     </Link>
   );

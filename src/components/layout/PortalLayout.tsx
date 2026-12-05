@@ -27,7 +27,7 @@ export function PortalLayout({ base, title, nav, accent = "royal" }: { base: str
     navigate("/login", { replace: true });
   };
 
-  const accentCls = { royal: "bg-royal", teal: "bg-teal", violet: "bg-violet-500", amber: "bg-amber-500" }[accent];
+  const accentCls = { royal: "bg-[#F47735]", teal: "bg-[#F47735]", violet: "bg-[#FFB36B]", amber: "bg-[#F47735]" }[accent];
 
   const sidebar = (
     <div className="flex h-full flex-col">
@@ -39,7 +39,7 @@ export function PortalLayout({ base, title, nav, accent = "royal" }: { base: str
           <NavLink key={item.to} to={item.to} end={item.end}
             className={({ isActive }) => cn(
               "group flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
-              isActive ? "bg-white/10 text-white" : "text-slate-300 hover:bg-white/5 hover:text-white")}>
+              isActive ? "bg-[#172B65] text-white shadow-sm" : "text-slate-300 hover:bg-white/5 hover:text-[#FFB36B]")}>
             {({ isActive }) => (
               <>
                 <span className={cn("h-5 w-1 rounded-full transition-colors", isActive ? accentCls : "bg-transparent")} />
@@ -60,12 +60,12 @@ export function PortalLayout({ base, title, nav, accent = "royal" }: { base: str
   );
 
   return (
-    <div className="min-h-screen bg-background">
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 bg-navy lg:block print:hidden">{sidebar}</aside>
+    <div className="min-h-screen bg-[#F8F7F5]">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 bg-[#101D46] lg:block print:hidden">{sidebar}</aside>
       {open && (
         <div className="fixed inset-0 z-50 lg:hidden">
-          <div className="absolute inset-0 bg-navy-900/60" onClick={() => setOpen(false)} />
-          <aside className="absolute inset-y-0 left-0 w-72 bg-navy shadow-xl">
+          <div className="absolute inset-0 bg-[#101D46]/70" onClick={() => setOpen(false)} />
+          <aside className="absolute inset-y-0 left-0 w-72 bg-[#101D46] shadow-xl">
             <button className="absolute right-3 top-4 text-slate-300" onClick={() => setOpen(false)} aria-label="Close menu"><X className="h-5 w-5" /></button>
             {sidebar}
           </aside>
@@ -73,7 +73,7 @@ export function PortalLayout({ base, title, nav, accent = "royal" }: { base: str
       )}
 
       <div className="lg:pl-64 print:pl-0">
-        <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b bg-white/90 px-4 backdrop-blur sm:px-6 print:hidden">
+        <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-[#E9E8EF] bg-white/95 px-4 backdrop-blur sm:px-6 print:hidden">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setOpen(true)} aria-label="Open menu"><Menu /></Button>
           <p className="hidden text-sm font-semibold text-slate-500 sm:block">{title}</p>
           {base === "/tpo" && (

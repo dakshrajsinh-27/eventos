@@ -9,15 +9,16 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-royal text-white shadow-sm hover:bg-royal-700",
-        navy: "bg-navy text-white shadow-sm hover:bg-navy-600",
-        teal: "bg-teal text-white shadow-sm hover:bg-teal-600",
+        default: "bg-[#172B65] text-white shadow-sm hover:bg-[#101D46]",
+        navy: "bg-[#172B65] text-white shadow-sm hover:bg-[#101D46]",
+        orange: "bg-[#F47735] text-white shadow-sm hover:bg-[#FFB36B] hover:text-[#101D46]",
+        teal: "bg-[#F47735] text-white shadow-sm hover:bg-[#FFB36B] hover:text-[#101D46]",
         destructive: "bg-destructive text-white shadow-sm hover:bg-red-700",
-        outline: "border border-input bg-white hover:bg-slate-50 text-slate-800",
-        secondary: "bg-slate-100 text-slate-900 hover:bg-slate-200",
-        ghost: "hover:bg-slate-100 text-slate-700",
-        link: "text-royal underline-offset-4 hover:underline",
-        white: "bg-white text-navy shadow hover:bg-slate-100",
+        outline: "border border-[#E9E8EF] bg-white hover:bg-[#F5D9CC]/40 hover:border-[#FFB36B] text-[#172B65]",
+        secondary: "bg-[#E9E8EF] text-[#172B65] hover:bg-[#F5D9CC]",
+        ghost: "hover:bg-[#E9E8EF] text-[#172B65]",
+        link: "text-[#F47735] underline-offset-4 hover:underline",
+        white: "bg-white text-[#172B65] shadow hover:bg-[#F5D9CC]",
       },
       size: {
         default: "h-10 px-4 py-2",

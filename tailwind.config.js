@@ -6,11 +6,16 @@ export default {
   theme: {
     container: { center: true, padding: "1.5rem", screens: { "2xl": "1280px" } },
     extend: {
-      fontFamily: { sans: ['"Plus Jakarta Sans"', "Inter", "system-ui", "sans-serif"] },
+      fontFamily: {
+        sans: ['"Plus Jakarta Sans"', "Inter", "system-ui", "sans-serif"],
+        display: ['"Space Grotesk"', '"Plus Jakarta Sans"', "system-ui", "sans-serif"],
+        mono: ['"JetBrains Mono"', "ui-monospace", "monospace"],
+      },
       colors: {
-        navy: { DEFAULT: "#14213D", 50: "#EEF1F7", 100: "#D6DCEA", 600: "#1D2E55", 700: "#14213D", 800: "#0E1830", 900: "#0A1124" },
-        royal: { DEFAULT: "#2563EB", 50: "#EFF6FF", 100: "#DBEAFE", 500: "#3B82F6", 600: "#2563EB", 700: "#1D4ED8" },
-        teal: { DEFAULT: "#14B8A6", 50: "#F0FDFA", 100: "#CCFBF1", 500: "#14B8A6", 600: "#0D9488" },
+        navy: { DEFAULT: "#172B65", 50: "#E9E8EF", 100: "#D5D9EA", 600: "#1F377D", 700: "#172B65", 800: "#101D46", 900: "#0B1433" },
+        royal: { DEFAULT: "#172B65", 50: "#E9E8EF", 100: "#D5D9EA", 500: "#244091", 600: "#172B65", 700: "#101D46" },
+        brand: { orange: "#F47735", light: "#FFB36B", peach: "#F5D9CC", lavender: "#E9E8EF", soft: "#F8F7F5", deep: "#101D46" },
+        teal: { DEFAULT: "#14B8A6", 50: "#F0FDFA", 100: "#CCFBF1", 300: "#5EEAD4", 500: "#14B8A6", 600: "#0D9488" },
         border: "hsl(var(--border))",
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",

@@ -64,7 +64,7 @@ function getSmtpConfig() {
   const host = process.env.SMTP_HOST?.trim() || "smtp.gmail.com";
   const port = Number(process.env.SMTP_PORT || 465);
   const replyTo = process.env.EMAIL_REPLY_TO?.trim() || user;
-  const from = process.env.EMAIL_FROM?.trim() || (user ? `TechManjari <${user}>` : "TechManjari <noreply@innovatehub.edu>");
+  const from = process.env.EMAIL_FROM?.trim() || (user ? `TechManjari 2027 <${user}>` : "TechManjari 2027 <noreply@innovatehub.edu>");
   return { configured: Boolean(user && pass), user, pass, host, port, from, replyTo };
 }
 
@@ -107,15 +107,98 @@ async function resolveCaller(headers: Record<string, string | string[] | undefin
   }
 }
 
-function renderEmailHtml(subject: string, lines: string[], cta?: { label: string; url: string }) {
+const EMAIL_TEMPLATE_BADGE: Record<string, string> = {
+  account_invite: "ACCOUNT SETUP",
+  judge_credentials: "JUDGE INVITE",
+  mentor_assigned_mentor: "MENTOR PORTAL",
+  registration_decision: "REGISTRATION",
+  member_request_decision: "TEAM UPDATE",
+  final_decision: "FINAL APPROVAL",
+  suggestion_added: "MENTOR NOTE",
+  review_scheduled: "REVIEW SCHEDULE",
+  mentor_review: "PROJECT REVIEW",
+  visitor_pass: "VISITOR e-ID",
+  password_reset: "PASSWORD RESET",
+};
+
+function renderEmailHtml(subject: string, lines: string[], cta?: { label: string; url: string }, template = "") {
   const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
   const college = process.env.VITE_COLLEGE_NAME?.trim() || "Gyanmanjari Innovative University";
-  const body = lines.map((l) => `<p style="margin:0 0 12px">${esc(l)}</p>`).join("");
-  const button = cta
-    ? `<p style="margin:22px 0 12px"><a href="${esc(cta.url)}" style="background:#2563EB;color:#fff;padding:11px 20px;border-radius:8px;text-decoration:none;font-weight:600;display:inline-block">${esc(cta.label)}</a></p><p style="margin:0 0 12px;font-size:12px;color:#64748b;word-break:break-all">Direct link: ${esc(cta.url)}</p>`
+  const tagLabel = EMAIL_TEMPLATE_BADGE[template] ?? "EVENT PORTAL";
+
+  const detailRows: string[] = [];
+  const bodyParas: string[] = [];
+  for (const line of lines) {
+    const kv = line.match(/^([A-Za-z0-9 /()-]{2,28}):\s+(.+)$/);
+    if (kv && !/^https?:\/\//i.test(kv[1])) {
+      detailRows.push(
+        `<tr><td style="padding:8px 12px;font-size:12px;font-weight:700;color:#64748B;text-transform:uppercase;letter-spacing:0.4px;border-bottom:1px solid #E9E8EF;width:38%">${esc(kv[1])}</td><td style="padding:8px 12px;font-size:14px;font-weight:700;color:#172B65;border-bottom:1px solid #E9E8EF;word-break:break-word">${esc(kv[2])}</td></tr>`,
+      );
+    } else {
+      bodyParas.push(`<p style="margin:0 0 12px;font-size:15px;line-height:1.65;color:#172B65">${esc(line)}</p>`);
+    }
+  }
+
+  const detailTable = detailRows.length
+    ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:14px 0 18px;background:#F8F7F5;border:1px solid #E9E8EF;border-radius:10px;border-collapse:separate;overflow:hidden">${detailRows.join("")}</table>`
     : "";
-  const html = `<!doctype html><html><body style="margin:0;background:#F8FAFC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0f172a"><div style="max-width:560px;margin:24px auto;background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden"><div style="background:#14213D;padding:18px 24px;color:#fff;font-weight:700;font-size:16px">TechManjari &bull; ${esc(college)}</div><div style="padding:24px"><h2 style="margin:0 0 14px;font-size:18px">${esc(subject)}</h2><div style="font-size:14px;line-height:1.6;color:#334155">${body}</div>${button}</div><div style="padding:14px 24px;background:#f1f5f9;font-size:12px;color:#64748b">TechManjari Event Portal &middot; ${esc(college)}. Reply to this email if you need help.</div></div></body></html>`;
-  const text = `${subject}\n\n${lines.join("\n")}${cta ? `\n\n${cta.label}: ${cta.url}` : ""}\n\n-- TechManjari Event Portal, ${college}`;
+
+  const button = cta
+    ? `<table role="presentation" cellspacing="0" cellpadding="0" style="margin:22px 0 14px"><tr><td style="border-radius:10px;background:#F47735"><a href="${esc(cta.url)}" style="display:inline-block;padding:13px 26px;font-size:14px;font-weight:700;color:#FFFFFF;text-decoration:none;border-radius:10px">${esc(cta.label)} &rarr;</a></td></tr></table><p style="margin:0;font-size:12px;color:#64748B;word-break:break-all">Direct link: <a href="${esc(cta.url)}" style="color:#172B65;text-decoration:underline">${esc(cta.url)}</a></p>`
+    : "";
+
+  const html = `<!doctype html>
+<html>
+<body style="margin:0;padding:0;background:#F8F7F5;font-family:'Plus Jakarta Sans',Segoe UI,Arial,sans-serif;color:#172B65">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#F8F7F5;padding:28px 12px">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;background:#FFFFFF;border:1px solid #E9E8EF;border-radius:18px;overflow:hidden">
+          <tr>
+            <td style="height:5px;background:#F47735;font-size:0;line-height:0">&nbsp;</td>
+          </tr>
+          <tr>
+            <td style="background:#101D46;padding:22px 26px">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td valign="middle">
+                    <span style="font-size:22px;font-weight:800;letter-spacing:-0.4px;color:#FFFFFF;vertical-align:middle">TECHMANJARI</span>
+                    <span style="display:inline-block;margin-left:8px;padding:3px 11px;background:#F47735;color:#FFFFFF;border-radius:999px;font-family:monospace;font-size:13px;font-weight:800;vertical-align:middle">2027</span>
+                    <div style="margin-top:6px;font-size:12px;font-weight:500;color:#F5D9CC">${esc(college)} &middot; Annual Science &amp; Tech Fest</div>
+                  </td>
+                  <td align="right" valign="top">
+                    <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#172B65;border:1px solid rgba(255,179,107,0.45);color:#FFB36B;font-size:10px;font-weight:700;letter-spacing:0.6px">${esc(tagLabel)}</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#F5D9CC;padding:14px 26px;border-bottom:1px solid #E9E8EF">
+              <h2 style="margin:0;font-size:18px;font-weight:800;line-height:1.35;color:#172B65">${esc(subject)}</h2>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:26px">
+              ${bodyParas.join("")}
+              ${detailTable}
+              ${button}
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 26px;background:#E9E8EF;font-size:12px;line-height:1.5;color:#172B65">
+              <strong>TechManjari 2027</strong> &middot; ${esc(college)}<br />
+              <span style="color:#64748B">Need help? Simply reply directly to this email.</span>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const text = `TECHMANJARI 2027 (${college})\n${subject}\n\n${lines.join("\n")}${cta ? `\n\n${cta.label}: ${cta.url}` : ""}\n\n-- TechManjari 2027 · ${college}`;
   return { html, text };
 }
 
@@ -152,7 +235,7 @@ async function deliverEmail(
 ): Promise<{ sent: boolean; skipped?: boolean; error?: string }> {
   const db = getPool();
   const smtp = getSmtpConfig();
-  const { html, text } = renderEmailHtml(subject, lines, cta);
+  const { html, text } = renderEmailHtml(subject, lines, cta, template);
 
   const logRes = await db.query(
     `INSERT INTO public.email_logs (to_email, subject, template, payload, status, attempts, related_team_id)
@@ -691,7 +774,7 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
       if (team.leader_email) {
         await deliverEmail(
           team.leader_email,
-          `Registration ${args.p_status} – ${team.name}`,
+          `TechManjari 2027 – Registration ${args.p_status} (${team.name})`,
           "registration_decision",
           [
             `Hi ${team.leader_name},`,
@@ -735,7 +818,7 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
       if (req.leader_email) {
         await deliverEmail(
           req.leader_email,
-          `Member Request ${status} – ${req.team_name}`,
+          `TechManjari 2027 – Member Request ${status} (${req.team_name})`,
           "member_request_decision",
           [`Hi ${req.leader_name},`, `Your request for +${req.requested_count} member(s) was ${status.toLowerCase()}.`, ...(args.p_note ? [`Note: ${args.p_note}`] : [])],
           { label: "Open Team Portal", url: `${appUrl}/team/members` },
@@ -777,10 +860,10 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
       await notifyUser(team.leader_user_id, title, msg, nType, "/team");
       await notifyUser(team.mentor_user_id, title, msg, nType, `/mentor/projects/${team.id}`);
       if (team.leader_email) {
-        await deliverEmail(team.leader_email, `${title} – ${team.name}`, "final_decision", [`Hi ${team.leader_name},`, msg], undefined, team.id);
+        await deliverEmail(team.leader_email, `TechManjari 2027 – ${title} (${team.name})`, "final_decision", [`Hi ${team.leader_name},`, msg], undefined, team.id);
       }
       if (team.mentor_email) {
-        await deliverEmail(team.mentor_email, `${title} – ${team.name}`, "final_decision", [`Hello ${team.mentor_name},`, msg], undefined, team.id);
+        await deliverEmail(team.mentor_email, `TechManjari 2027 – ${title} (${team.name})`, "final_decision", [`Hello ${team.mentor_name},`, msg], undefined, team.id);
       }
       return null;
     }
@@ -921,7 +1004,7 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
       await db.query(`UPDATE public.teams SET project_status = 'UNDER_REVIEW' WHERE id = $1 AND project_status = 'NOT_STARTED'`, [args.p_team]);
       await notifyUser(ctx.leader_user_id, "New mentor suggestion", `${ctx.full_name}: ${args.p_title}`, "info", "/team/updates");
       if (ctx.leader_email) {
-        await deliverEmail(ctx.leader_email, `New Mentor Suggestion – ${ctx.team_name}`, "suggestion_added", [`Hi ${ctx.leader_name},`, `${ctx.full_name} shared a new suggestion: "${args.p_title}".`], { label: "Read suggestion", url: `${appUrl}/team/updates` }, args.p_team);
+        await deliverEmail(ctx.leader_email, `TechManjari 2027 – Mentor Suggestion (${ctx.team_name})`, "suggestion_added", [`Hi ${ctx.leader_name},`, `${ctx.full_name} shared a new suggestion: "${args.p_title}".`], { label: "Read suggestion", url: `${appUrl}/team/updates` }, args.p_team);
       }
       return null;
     }
@@ -946,7 +1029,7 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
       await db.query(`UPDATE public.teams SET project_status = 'UNDER_REVIEW' WHERE id = $1 AND project_status = 'NOT_STARTED'`, [args.p_team]);
       await notifyUser(ctx.leader_user_id, "Review scheduled", `${args.p_type} review scheduled on ${args.p_date} at ${args.p_time}.`, "info", "/team/schedule");
       if (ctx.leader_email) {
-        await deliverEmail(ctx.leader_email, `Review Scheduled – ${ctx.team_name}`, "review_scheduled", [`Hi ${ctx.leader_name},`, `${ctx.full_name} scheduled a ${args.p_type} review on ${args.p_date} at ${args.p_time}.`], { label: "View schedule", url: `${appUrl}/team/schedule` }, args.p_team);
+        await deliverEmail(ctx.leader_email, `TechManjari 2027 – Review Scheduled (${ctx.team_name})`, "review_scheduled", [`Hi ${ctx.leader_name},`, `${ctx.full_name} scheduled a ${args.p_type} review on ${args.p_date} at ${args.p_time}.`], { label: "View schedule", url: `${appUrl}/team/schedule` }, args.p_team);
       }
       return null;
     }
@@ -1008,7 +1091,7 @@ async function handleRpc(caller: AuthUser | null, fn: string, args: Record<strin
         );
       }
       if (ctx.leader_email) {
-        await deliverEmail(ctx.leader_email, `Project Review (${dec}) – ${ctx.team_name}`, "mentor_review", [`Hi ${ctx.leader_name},`, `${ctx.full_name} submitted a review (${dec}) for "${ctx.project_title}".`, `Comments: ${args.p_comments}`], { label: "Open Team Portal", url: `${appUrl}/team/updates` }, args.p_team);
+        await deliverEmail(ctx.leader_email, `TechManjari 2027 – Project Review (${dec}) · ${ctx.team_name}`, "mentor_review", [`Hi ${ctx.leader_name},`, `${ctx.full_name} submitted a review (${dec}) for "${ctx.project_title}".`, `Comments: ${args.p_comments}`], { label: "Open Team Portal", url: `${appUrl}/team/updates` }, args.p_team);
       }
       return null;
     }
@@ -2002,7 +2085,7 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
     await notifyUser(leaderUserId, "Registration received", `Team "${teamName}" (${registrationId}) is pending TPO review.`, "info", "/team");
     const emailRes = await deliverEmail(
       leaderEmail,
-      `Activate your Team Portal account – ${teamName} (${registrationId})`,
+      `TechManjari 2027 – Activate Team Account (${teamName})`,
       "account_invite",
       [
         `Hi ${leader.full_name},`,
@@ -2060,11 +2143,11 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
       const emailRes = inviteToken
         ? await deliverEmail(
             mentor.official_email,
-            "TechManjari Mentor Portal – Account Setup",
+            "TechManjari 2027 – Mentor Portal Setup",
             "account_invite",
             [
               `Hello ${mentor.full_name},`,
-              `You have been added as a faculty mentor for TechManjari and assigned to team "${team.name}" (${team.project_title}).`,
+              `You have been added as a faculty mentor for TechManjari 2027 and assigned to team "${team.name}" (${team.project_title}).`,
               "Use the link below to set your password and access the Mentor Portal.",
             ],
             { label: "Set Mentor Password", url: `${appUrl}/activate?token=${inviteToken}` },
@@ -2072,9 +2155,9 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
           )
         : await deliverEmail(
             mentor.official_email,
-            `TechManjari – New team assigned (${team.name})`,
+            `TechManjari 2027 – New Team Assigned (${team.name})`,
             "mentor_assigned_mentor",
-            [`Hello ${mentor.full_name},`, `You have been assigned to mentor "${team.name}" working on "${team.project_title}".`],
+            [`Hello ${mentor.full_name},`, `You have been assigned to mentor "${team.name}" working on "${team.project_title}" for TechManjari 2027.`],
             { label: "Open Mentor Portal", url: `${appUrl}/mentor` },
             team.id,
           );
@@ -2107,11 +2190,11 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
 
       const emailRes = await deliverEmail(
         mentor.official_email,
-        "TechManjari Mentor Portal – Account Setup",
+        "TechManjari 2027 – Mentor Portal Setup",
         "account_invite",
         [
           `Hello ${mentor.full_name},`,
-          "You have been invited to the TechManjari Mentor Portal.",
+          "You have been invited to the TechManjari 2027 Mentor Portal.",
           "Use the link below to set your password and complete your account setup.",
         ],
         { label: "Set Mentor Password", url: `${appUrl}/activate?token=${inviteToken}` },
@@ -2141,7 +2224,7 @@ async function handleFunction(caller: AuthUser | null, name: string, body: any, 
       }
       try {
         const p = row.payload ?? {};
-        const { html, text } = renderEmailHtml(row.subject, Array.isArray(p.lines) ? p.lines : [row.subject], p.cta);
+        const { html, text } = renderEmailHtml(row.subject, Array.isArray(p.lines) ? p.lines : [row.subject], p.cta, String(row.template ?? ""));
         const info = await sendSmtpMail(smtp, row.to_email, row.subject, html, text);
         await db.query(`UPDATE public.email_logs SET status = 'SENT', provider_id = $2, sent_at = now(), error = NULL WHERE id = $1`, [row.id, info.messageId ?? null]);
         sent++;
@@ -2229,7 +2312,7 @@ export async function handleNeonApiRequest(
         await getPool().query(`UPDATE public.users SET reset_token = $2, reset_expires_at = now() + interval '1 hour' WHERE id = $1`, [res.rows[0].id, token]);
         await deliverEmail(
           email,
-          "Reset your TechManjari 2k27 password",
+          "TechManjari 2027 – Password Reset",
           "password_reset",
           [`Hi ${res.rows[0].full_name},`, "Click the button below to set a new password. This link expires in 1 hour."],
           { label: "Reset Password", url: `${siteUrl(origin)}/reset-password?token=${token}` },

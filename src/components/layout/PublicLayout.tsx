@@ -27,38 +27,45 @@ export function PublicLayout() {
   }, [location.pathname, location.hash]);
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#F8F7F5] text-[#172B65]">
+    <div className="flex min-h-screen flex-col overflow-x-hidden bg-[#F8F7F5] text-[#172B65]">
       <header className="sticky top-0 z-40 border-b border-[#E9E8EF] bg-white/95 backdrop-blur-lg">
-        <div className="container flex h-16 items-center justify-between gap-4">
-          <Logo />
-          <nav className="hidden items-center gap-1 md:flex">
+        <div className="container flex h-16 items-center justify-between gap-2 sm:gap-4">
+          <Logo className="shrink-0" />
+          <nav className="hidden items-center gap-0.5 lg:flex">
             {links.map((l) => (
               <NavLink key={l.to} to={l.to} end={l.end}
-                className={({ isActive }) => cn("rounded-lg px-3 py-2 text-sm font-semibold text-[#172B65]/80 transition-colors hover:bg-[#F5D9CC]/50 hover:text-[#172B65]",
+                className={({ isActive }) => cn("whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-semibold text-[#172B65]/80 transition-colors hover:bg-[#F5D9CC]/50 hover:text-[#172B65]",
                   isActive && !l.to.includes("#") && "bg-[#E9E8EF] text-[#172B65]")}>
                 {l.label}
               </NavLink>
             ))}
           </nav>
-          <div className="hidden items-center gap-2 md:flex">
+          <div className="hidden shrink-0 items-center gap-2 lg:flex">
             {profile ? (
-              <Button asChild variant="navy"><Link to={ROLE_HOME[profile.role]}>Go to dashboard</Link></Button>
+              <Button asChild variant="navy" size="sm"><Link to={ROLE_HOME[profile.role]}>Dashboard</Link></Button>
             ) : (
-              <Button asChild variant="ghost"><Link to="/login">Login</Link></Button>
+              <Button asChild variant="ghost" size="sm"><Link to="/login">Login</Link></Button>
             )}
-            <Button asChild variant="outline"><Link to="/visitor-register">Visitor e-ID</Link></Button>
-            <Button asChild variant="orange"><Link to="/register">Register Your Team</Link></Button>
+            <Button asChild variant="outline" size="sm"><Link to="/visitor-register">Visitor e-ID</Link></Button>
+            <Button asChild variant="orange" size="sm"><Link to="/register">Register Team</Link></Button>
           </div>
-          <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setOpen(!open)} aria-label="Toggle menu">
+          <Button variant="ghost" size="icon" className="lg:hidden shrink-0" onClick={() => setOpen(!open)} aria-label="Toggle menu">
             {open ? <X /> : <Menu />}
           </Button>
         </div>
         {open && (
-          <div className="border-t bg-white px-6 py-4 md:hidden">
-            <nav className="flex flex-col gap-1">
-              {links.map((l) => <Link key={l.to} to={l.to} className="rounded-lg px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">{l.label}</Link>)}
-              <Link to="/login" className="rounded-lg px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">Login (TPO / Team / Mentor / Judge)</Link>
-              <Button asChild className="mt-2"><Link to="/register">Register Your Team</Link></Button>
+          <div className="border-t border-[#E9E8EF] bg-white px-5 py-4 lg:hidden">
+            <nav className="flex flex-col gap-1.5">
+              {links.map((l) => <Link key={l.to} to={l.to} className="rounded-lg px-3 py-2 text-sm font-semibold text-[#172B65] hover:bg-[#F5D9CC]/40">{l.label}</Link>)}
+              <div className="mt-2 grid gap-2 border-t border-[#E9E8EF] pt-3 sm:grid-cols-3">
+                {profile ? (
+                  <Button asChild variant="navy"><Link to={ROLE_HOME[profile.role]}>Go to Dashboard</Link></Button>
+                ) : (
+                  <Button asChild variant="outline"><Link to="/login">Portal Login</Link></Button>
+                )}
+                <Button asChild variant="outline"><Link to="/visitor-register">Visitor e-ID</Link></Button>
+                <Button asChild variant="orange"><Link to="/register">Register Team</Link></Button>
+              </div>
             </nav>
           </div>
         )}

@@ -397,7 +397,7 @@ export default function TpoMarksheetPage() {
                       )}
                     </div>
                   </div>
-                  <div className="mt-3 grid grid-cols-5 gap-2 text-center text-xs">
+                  <div className="mt-3 grid grid-cols-2 gap-2 text-center text-xs sm:grid-cols-5">
                     {SCORE_CRITERIA.map((c) => (
                       <div key={c.key} className="rounded-lg bg-slate-50 p-2">
                         <p className="text-[10px] text-slate-500">{c.short}</p>

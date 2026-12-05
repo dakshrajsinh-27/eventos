@@ -9,7 +9,7 @@ import { Input, Select } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { FieldError } from "@/components/common/misc";
 import { COLLEGE_NAME, DEFAULT_EDITION, EDITIONS, EVENT_NAME } from "@/lib/constants";
-import { downloadEidPdf, downloadEidPng, renderEidCardCanvas } from "@/lib/eidCard";
+import { downloadEidPdf, downloadEidPng, preloadEidLogo, renderEidCardCanvas } from "@/lib/eidCard";
 import { rpc } from "@/lib/supabase";
 import { visitorSchema, type VisitorForm } from "@/lib/validation";
 import { cn, errorMessage } from "@/lib/utils";
@@ -38,12 +38,23 @@ export default function VisitorRegistrationPage() {
   const expertSubtype = watch("expert_subtype");
 
   useEffect(() => {
-    if (!registered || !previewCanvasRef.current) return;
-    const src = renderEidCardCanvas(registered);
-    const dst = previewCanvasRef.current;
-    dst.width = src.width;
-    dst.height = src.height;
-    dst.getContext("2d")?.drawImage(src, 0, 0);
+    if (!registered) return;
+    let active = true;
+    const draw = (logoImg?: HTMLImageElement | null) => {
+      if (!active || !previewCanvasRef.current) return;
+      const src = renderEidCardCanvas(registered, logoImg);
+      const dst = previewCanvasRef.current;
+      dst.width = src.width;
+      dst.height = src.height;
+      dst.getContext("2d")?.drawImage(src, 0, 0);
+    };
+    draw(null);
+    void preloadEidLogo().then((img) => {
+      if (img) draw(img);
+    });
+    return () => {
+      active = false;
+    };
   }, [registered]);
 
   const onSubmit = handleSubmit(async (values) => {
@@ -70,13 +81,13 @@ export default function VisitorRegistrationPage() {
           </p>
         </div>
 
-        <Card className="mt-8 overflow-hidden p-4 sm:p-6">
-          <canvas ref={previewCanvasRef} className="w-full rounded-xl border shadow-md" />
+        <Card className="mt-8 overflow-hidden bg-[#E9E8EF]/40 p-4 sm:p-8">
+          <canvas ref={previewCanvasRef} className="mx-auto block w-full max-w-[380px] sm:max-w-[430px] rounded-2xl shadow-lift" />
           <div className="mt-6 flex flex-wrap justify-center gap-3">
-            <Button size="lg" onClick={() => downloadEidPng(registered)}>
+            <Button size="lg" onClick={() => void downloadEidPng(registered)}>
               <Download /> Download PNG e-ID
             </Button>
-            <Button size="lg" variant="teal" onClick={() => downloadEidPdf(registered)}>
+            <Button size="lg" variant="orange" onClick={() => void downloadEidPdf(registered)}>
               <FileDown /> Download PDF e-ID
             </Button>
             <Button

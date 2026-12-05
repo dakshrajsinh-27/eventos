@@ -161,8 +161,8 @@ export default function TpoVisitorsPage() {
                     <TD className="whitespace-nowrap text-xs">{fmtDate(v.created_at)}</TD>
                     <TD>
                       <div className="flex justify-end gap-1">
-                        <Button size="sm" variant="outline" onClick={() => downloadEidPng(v)}><Download /> PNG</Button>
-                        <Button size="sm" variant="outline" onClick={() => downloadEidPdf(v)}><FileDown /> PDF</Button>
+                        <Button size="sm" variant="outline" onClick={() => void downloadEidPng(v)}><Download /> PNG</Button>
+                        <Button size="sm" variant="outline" onClick={() => void downloadEidPdf(v)}><FileDown /> PDF</Button>
                       </div>
                     </TD>
                   </TR>

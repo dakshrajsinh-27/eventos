@@ -60,7 +60,7 @@ export function PortalLayout({ base, title, nav, accent = "royal" }: { base: str
   );
 
   return (
-    <div className="min-h-screen bg-[#F8F7F5]">
+    <div className="min-h-screen overflow-x-hidden bg-[#F8F7F5]">
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 bg-[#101D46] lg:block print:hidden">{sidebar}</aside>
       {open && (
         <div className="fixed inset-0 z-50 lg:hidden">
@@ -72,7 +72,7 @@ export function PortalLayout({ base, title, nav, accent = "royal" }: { base: str
         </div>
       )}
 
-      <div className="lg:pl-64 print:pl-0">
+      <div className="min-w-0 lg:pl-64 print:pl-0">
         <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-[#E9E8EF] bg-white/95 px-4 backdrop-blur sm:px-6 print:hidden">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setOpen(true)} aria-label="Open menu"><Menu /></Button>
           <p className="hidden text-sm font-semibold text-slate-500 sm:block">{title}</p>
